@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Net;
@@ -36,7 +37,68 @@ internal sealed class EmbeddedProxy : IDisposable
         "downloader-api.mihoyo.com",
         "act.hoyolab.com",
         "api-account-os.hoyoverse.com",
+        "hk4e-sdk-os.hoyoverse.com",
+        "hk4e-sdk-os-us.hoyoverse.com",
+        "hk4e-sdk-os-s.hoyoverse.com",
     };
+
+    // Wall-blocked hosts whose clients retry aggressively (measured 425 CONNECT/min
+    // per minute from the ChatGPT desktop app). On match: never dial upstream, hold
+    // 5s, then answer 502 so the client retry loop stays paced while DNS and outbound
+    // sockets are avoided entirely. Log entries are aggregated into 60s windows.
+    // oaistatic.com is intentionally NOT listed: it relays fine through blind relay.
+    private static readonly string[] TarpitDomainSuffixes = { "chatgpt.com", "openai.com" };
+
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (int Count, DateTime WindowStart)> TarpitStats = new();
+
+    private static bool IsTarpitHost(string host)
+    {
+        foreach (var s in TarpitDomainSuffixes)
+        {
+            if (host.Equals(s, StringComparison.OrdinalIgnoreCase) ||
+                host.EndsWith("." + s, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static async Task TarpitAsync(string host, NetworkStream raw, CancellationToken ct)
+    {
+        LogTarpit(host);
+        try
+        {
+            await Task.Delay(TimeSpan.FromSeconds(5), ct);
+            byte[] err = Encoding.ASCII.GetBytes("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            await raw.WriteAsync(err, ct);
+            await raw.FlushAsync(ct);
+        }
+        catch { }
+        try { raw.Close(); } catch { }
+    }
+
+    private static void LogTarpit(string host)
+    {
+        var now = DateTime.UtcNow;
+        while (true)
+        {
+            var entry = TarpitStats.GetOrAdd(host, (0, DateTime.MinValue));
+            var total = entry.Count + 1;
+            if ((now - entry.WindowStart).TotalSeconds < 60)
+            {
+                if (TarpitStats.TryUpdate(host, (total, entry.WindowStart), entry)) return;
+                continue;
+            }
+            if (TarpitStats.TryUpdate(host, (0, now), entry))
+            {
+                Logger.Write(entry.WindowStart == DateTime.MinValue
+                    ? $"tarpit {host}: blocked, no upstream dial"
+                    : $"tarpit {host}: {total} blocked since {entry.WindowStart:HH:mm:ss}Z");
+                return;
+            }
+        }
+    }
 
     private readonly X509Certificate2 ca;
     private readonly string token;
@@ -114,7 +176,6 @@ internal sealed class EmbeddedProxy : IDisposable
         using TcpClient c = client;
         try
         {
-            Logger.Write($"HandleClient start {connectHost}");
             NetworkStream raw = c.GetStream();
             connectHost = await ReadConnectTargetAsync(raw, ct);
             if (connectHost == null)
@@ -125,6 +186,13 @@ internal sealed class EmbeddedProxy : IDisposable
             bool isTarget = IsTarget(connectHost);
             if (!isTarget)
             {
+                if (IsTarpitHost(connectHost))
+                {
+                    // Wall-blocked retry-storm source: no upstream dial, delayed refusal.
+                    await TarpitAsync(connectHost, raw, ct);
+                    return;
+                }
+
                 // Blind relay to the requested host:443
                 Logger.Write($"blind relay {connectHost}");
                 await raw.WriteAsync(Encoding.ASCII.GetBytes("HTTP/1.1 200 Connection established\r\n\r\n"), ct);
@@ -191,6 +259,15 @@ internal sealed class EmbeddedProxy : IDisposable
             return colon > 0 ? hostport[..colon] : hostport;
         }
 
+        // Built-in PAC delivery: AutoConfigURL -> http://127.0.0.1:<port>/proxy.pac
+        if (parts.Length >= 2
+            && (parts[0].Equals("GET", StringComparison.OrdinalIgnoreCase) || parts[0].Equals("HEAD", StringComparison.OrdinalIgnoreCase))
+            && (parts[1] == "/proxy.pac" || parts[1].StartsWith("/proxy.pac?", StringComparison.Ordinal)))
+        {
+            await ServePacAsync(raw, ct);
+            return null;
+        }
+
         if (parts.Length >= 2 && Uri.TryCreate(parts[1], UriKind.Absolute, out Uri? abs))
         {
             await RelayPlainHttpAsync(raw, head, abs, ct);
@@ -198,6 +275,44 @@ internal sealed class EmbeddedProxy : IDisposable
         }
         return null;
     }
+    // Embedded PAC default (whitelist mode). A file named proxy.pac next to the helper
+    // executable overrides it, so PAC edits do not require a rebuild.
+    private const string EmbeddedPac =
+        "function FindProxyForURL(url, host) {\r\n" +
+        "    if (dnsDomainIs(host, \"hoyolab.com\") ||\r\n" +
+        "        dnsDomainIs(host, \"hoyoverse.com\") ||\r\n" +
+        "        dnsDomainIs(host, \"mihoyo.com\")) {\r\n" +
+        "        return \"PROXY 127.0.0.1:8888\";\r\n" +
+        "    }\r\n" +
+        "    return \"DIRECT\";\r\n" +
+        "}\r\n";
+
+    private static async Task ServePacAsync(NetworkStream raw, CancellationToken ct)
+    {
+        try
+        {
+            byte[] body;
+            try
+            {
+                body = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "proxy.pac"));
+            }
+            catch
+            {
+                body = Encoding.ASCII.GetBytes(EmbeddedPac);
+            }
+            byte[] header = Encoding.ASCII.GetBytes(
+                "HTTP/1.1 200 OK\r\n" +
+                "Content-Type: application/x-ns-proxy-autoconfig\r\n" +
+                "Content-Length: " + body.Length + "\r\n" +
+                "Connection: close\r\n\r\n");
+            await raw.WriteAsync(header, ct);
+            await raw.WriteAsync(body, ct);
+            await raw.FlushAsync(ct);
+        }
+        catch { }
+        try { raw.Close(); } catch { }
+    }
+
     private static bool IsTarget(string host)
     {
         return TargetHosts.Contains(host);
