@@ -7,12 +7,31 @@ internal static class SystemProxySwitch
     private const string KeyPath = @"Software\Microsoft\Windows\CurrentVersion\Internet Settings";
     public const int ListenPort = 8888;
 
+    // PAC whitelist mode: the helper serves its own PAC at /proxy.pac and the
+    // system proxy is configured through AutoConfigURL instead of a static
+    // ProxyServer. Only the miHoYo/HoYoLAB families route through the helper;
+    // everything else stays DIRECT. When the helper stops, PAC-honoring
+    // clients fall back to DIRECT, so a stopped helper can never take the
+    // whole machine offline. The PAC URL scheme must be http/https - .NET and
+    // WinINET do not evaluate file:// PAC scripts.
+    public static readonly string PacUrl = $"http://127.0.0.1:{ListenPort}/proxy.pac";
+
+    private static bool IsOurPac(string? autoConfigUrl)
+        => autoConfigUrl != null && autoConfigUrl.Contains($":{ListenPort}/proxy.pac", StringComparison.Ordinal);
+
+    private static bool IsOurStatic(string? server)
+        => server != null && server.Contains($":{ListenPort}", StringComparison.Ordinal);
+
     public static void Enable()
     {
         using RegistryKey? key = Registry.CurrentUser.OpenSubKey(KeyPath, writable: true);
         if (key == null) return;
-        key.SetValue("ProxyEnable", 1, RegistryValueKind.DWord);
-        key.SetValue("ProxyServer", $"127.0.0.1:{ListenPort}", RegistryValueKind.String);
+        // PAC replaces the static proxy. ProxyEnable must stay 0: keeping a
+        // static proxy alongside the PAC would reintroduce a machine-wide
+        // black hole when the helper stops (WinINET falls back to the static
+        // proxy while the PAC cannot be fetched).
+        key.SetValue("AutoConfigURL", PacUrl, RegistryValueKind.String);
+        key.SetValue("ProxyEnable", 0, RegistryValueKind.DWord);
         TryNotify();
     }
 
@@ -20,9 +39,17 @@ internal static class SystemProxySwitch
     {
         using RegistryKey? key = Registry.CurrentUser.OpenSubKey(KeyPath, writable: true);
         if (key == null) return;
-        string? v = key.GetValue("ProxyServer") as string;
-        // Only disable if it still points at us — don't clobber other tools' settings.
-        if (v != null && v.Contains($":{ListenPort}", StringComparison.Ordinal))
+        string? auto = key.GetValue("AutoConfigURL") as string;
+        string? server = key.GetValue("ProxyServer") as string;
+        // Only disable if the settings still belong to us - don't clobber
+        // other tools' PAC or static proxy configuration.
+        if (IsOurPac(auto))
+        {
+            key.DeleteValue("AutoConfigURL", throwOnMissingValue: false);
+            key.SetValue("ProxyEnable", 0, RegistryValueKind.DWord);
+            TryNotify();
+        }
+        else if (IsOurStatic(server))
         {
             key.SetValue("ProxyEnable", 0, RegistryValueKind.DWord);
             TryNotify();
@@ -33,24 +60,23 @@ internal static class SystemProxySwitch
     {
         using var key = Registry.CurrentUser.OpenSubKey(KeyPath, writable: true);
         if (key == null) return;
+        var auto = key.GetValue("AutoConfigURL") as string;
         var enable = key.GetValue("ProxyEnable");
         var server = key.GetValue("ProxyServer") as string;
-        // A missing (deleted) ProxyEnable or ProxyServer value means the proxy
-        // is effectively off - treat it as unowned and take over. A non-zero
-        // ProxyEnable pointing at a foreign server is genuinely owned by
-        // another tool, so we leave it alone.
-        bool unowned =
-            enable == null ||
-            server == null ||
-            (enable is int v && v == 0) ||
-            (server != null && server.Contains($":{ListenPort}", StringComparison.Ordinal));
-        if (unowned)
+        // Missing values mean the proxy is effectively off. A foreign PAC URL
+        // or a non-zero ProxyEnable pointing at a foreign server is genuinely
+        // owned by another tool, so we leave it alone. Everything else (off,
+        // or our own PAC / static leftovers from earlier versions) is ours to
+        // assert - static setups migrate to PAC automatically.
+        bool foreignPac = auto != null && !IsOurPac(auto);
+        bool foreignStatic = enable is int v && v != 0 && server != null && !IsOurStatic(server);
+        if (foreignPac || foreignStatic)
         {
-            Enable();
+            Logger.Write($"proxy owned by others ({auto ?? server ?? "none"}), not asserting");
         }
         else
         {
-            Logger.Write($"proxy owned by others ({server}), not asserting");
+            Enable();
         }
     }
 
@@ -69,14 +95,19 @@ internal static class SystemProxySwitch
         catch { }
         using RegistryKey? key = Registry.LocalMachine.OpenSubKey(KeyPath, writable: true);
         if (key == null) return;
-        key.SetValue("ProxyEnable", 1, RegistryValueKind.DWord);
-        key.SetValue("ProxyServer", $"127.0.0.1:{ListenPort}", RegistryValueKind.String);
+        key.SetValue("AutoConfigURL", PacUrl, RegistryValueKind.String);
+        key.SetValue("ProxyEnable", 0, RegistryValueKind.DWord);
     }
 
     public static void DisableMachine()
     {
         using RegistryKey? key = Registry.LocalMachine.OpenSubKey(KeyPath, writable: true);
         if (key == null) return;
+        string? auto = key.GetValue("AutoConfigURL") as string;
+        if (IsOurPac(auto))
+        {
+            key.DeleteValue("AutoConfigURL", throwOnMissingValue: false);
+        }
         key.SetValue("ProxyEnable", 0, RegistryValueKind.DWord);
     }
 
@@ -98,7 +129,3 @@ internal static class WinInetNotify
     [System.Runtime.InteropServices.DllImport("wininet.dll", SetLastError = true)]
     public static extern bool InternetSetOption(nint hInternet, int dwOption, nint lpBuffer, int dwBufferLength);
 }
-
-
-
-
