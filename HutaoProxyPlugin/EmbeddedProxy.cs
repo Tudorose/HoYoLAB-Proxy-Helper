@@ -268,6 +268,16 @@ internal sealed class EmbeddedProxy : IDisposable
             return null;
         }
 
+        // Token delivery for the browser extension: GET /token.json returns the current
+        // proxy token so the extension can pick up rotations via its popup button.
+        if (parts.Length >= 2
+            && parts[0].Equals("GET", StringComparison.OrdinalIgnoreCase)
+            && (parts[1] == "/token.json" || parts[1].StartsWith("/token.json?", StringComparison.Ordinal)))
+        {
+            await ServeTokenJsonAsync(raw, ct);
+            return null;
+        }
+
         if (parts.Length >= 2 && Uri.TryCreate(parts[1], UriKind.Absolute, out Uri? abs))
         {
             await RelayPlainHttpAsync(raw, head, abs, ct);
@@ -286,6 +296,26 @@ internal sealed class EmbeddedProxy : IDisposable
         "    }\r\n" +
         "    return \"DIRECT\";\r\n" +
         "}\r\n";
+
+    private static async Task ServeTokenJsonAsync(NetworkStream raw, CancellationToken ct)
+    {
+        try
+        {
+            string effectiveToken = CredentialStore.Get() ?? "";
+            byte[] body = Encoding.ASCII.GetBytes("{\"token\":\"" + effectiveToken + "\"}");
+            byte[] header = Encoding.ASCII.GetBytes(
+                "HTTP/1.1 200 OK\r\n" +
+                "Content-Type: application/json\r\n" +
+                "Access-Control-Allow-Origin: *\r\n" +
+                "Content-Length: " + body.Length + "\r\n" +
+                "Connection: close\r\n\r\n");
+            await raw.WriteAsync(header, ct);
+            await raw.WriteAsync(body, ct);
+            await raw.FlushAsync(ct);
+        }
+        catch { }
+        try { raw.Close(); } catch { }
+    }
 
     private static async Task ServePacAsync(NetworkStream raw, CancellationToken ct)
     {

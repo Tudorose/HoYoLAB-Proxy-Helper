@@ -16,6 +16,7 @@
     <Compile Include="..\HutaoProxyPlugin\PushbackStream.cs" />
     <Compile Include="..\HutaoProxyPlugin\Logger.cs" />
     <Compile Include="..\HutaoProxyPlugin\SystemProxySwitch.cs" />
+    <Compile Include="..\HutaoProxyPlugin\CredentialStore.cs" />
   </ItemGroup>
 
 </Project>

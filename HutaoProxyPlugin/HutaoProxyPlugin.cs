@@ -116,7 +116,9 @@ public sealed class HutaoProxyPluginMain : HutaoPlugin
         if (helperRunning || proxy != null) return;
         if (ca == null) EnsureCaInstalled();
         bool fastStartup = fastStartupSetting?.Value ?? true;
-        string token = proxyTokenSetting?.Value ?? "";
+        string token = CredentialStore.Get() ?? (proxyTokenSetting?.Value ?? "");
+        // 启动即以凭据管理器为准（设置页保存时写入）; 为空则回退设置文件值。
+        CredentialStore.Set(token); // 幂等: 确保凭据管理器存在（首次/迁移场景）
         Logger.Write($"StartProxy: fastStartup={fastStartup} tokenLen={token.Length} proxyBase=\"{proxyBaseSetting?.Value}\"");
         string upstreamHost = "";
         try { upstreamHost = new Uri(proxyBaseSetting?.Value ?? "").Host; } catch { }

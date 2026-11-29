@@ -86,7 +86,10 @@ public static class ProxyHelperMain
         {
             try
             {
-                proxy = new EmbeddedProxy(ca, port, proxyToken, upstreamHost);
+                // 凭据管理器是令牌权威源（插件设置页保存即写入）; args.json/命令行值作回退。
+        string effectiveToken = CredentialStore.Get() ?? proxyToken;
+        Logger.Write($"helper token source: {(CredentialStore.Get() != null ? "credential-manager" : "args")}");
+        proxy = new EmbeddedProxy(ca, port, effectiveToken, upstreamHost);
             Logger.Write("step: proxy constructing");
                 proxy.Start();
                 break;
