@@ -23,6 +23,16 @@ public sealed class HutaoProxyPluginMain : HutaoPlugin
     private PluginSetting<string>? proxyTokenSetting;
     private bool helperRunning;
     private EventHandler? processExitHandler;
+    private FileSystemWatcher? settingsWatcher;
+    private System.Threading.Timer? syncDebounce;
+    private readonly object syncLock = new();
+    private string runtimeId = "";
+    private string settingsDir = "";
+    private string helperCaDir = "";
+    private string helperAsmDir = "";
+    private string appliedToken = "";
+    private string appliedUpstream = "";
+    private bool syncInFlight;
 
     public override void OnInstall()
     {
@@ -36,7 +46,7 @@ public sealed class HutaoProxyPluginMain : HutaoPlugin
 
         // 运行时插件 ID 取自 .hutao 文件名(PluginService.LoadAllPluginsAsync),与 Manifest.Id 可能不同。
         // 行为读取走 runtimeId(设置页保存也写 runtimeId);manifestId 再注册一份仅为兼容。
-        string runtimeId = Path.GetFileNameWithoutExtension(Assembly.GetExecutingAssembly().Location);
+        runtimeId = Path.GetFileNameWithoutExtension(Assembly.GetExecutingAssembly().Location);
 
         proxyBaseSetting = new PluginSetting<string>(context.PluginService, "ProxyBase", ProxyBase);
         proxyTokenSetting = new PluginSetting<string>(context.PluginService, "ProxyToken", "");
@@ -61,6 +71,7 @@ public sealed class HutaoProxyPluginMain : HutaoPlugin
         }
 
         StartProxy();
+        StartSettingsWatcher();
 
         processExitHandler = (_, _) => Cleanup();
         AppDomain.CurrentDomain.ProcessExit += processExitHandler;
@@ -70,12 +81,15 @@ public sealed class HutaoProxyPluginMain : HutaoPlugin
     public override void OnEnable()
     {
         StartProxy();
+        StartSettingsWatcher();
     }
 
     public override void OnDisable()
     {
         // 禁用插件 = 停止常驻 helper + 移除 Run 自启 + 清系统代理(与 Enabled=false 行为一致)。
         AppDomain.CurrentDomain.ProcessExit -= processExitHandler;
+        settingsWatcher?.Dispose();
+        settingsWatcher = null;
         HelperProcess.StopAndDeregister();
         helperRunning = false;
         StopProxy();
@@ -127,16 +141,18 @@ public sealed class HutaoProxyPluginMain : HutaoPlugin
             Logger.Write("fast startup disabled, using in-process proxy");
         }
 
-        WriteHelperArgsJson();
+        helperCaDir = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SnapHutaoRemastered", StoreDirName);
+        helperAsmDir = System.IO.Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location)!;
+        appliedToken = token;
+        appliedUpstream = upstreamHost;
 
-        if (fastStartup && HelperProcess.EnsureRunning(
-                System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SnapHutaoRemastered", StoreDirName),
-                System.IO.Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location)!,
-                token,
-                upstreamHost))
+        // 先 EnsureRunning(以内存值对比 helper 实际配置, 变更则自动重启), 后写 args.json,
+        // 避免"先用新值重写文件导致变更检测失效"的顺序缺陷。
+        if (fastStartup && HelperProcess.EnsureRunning(helperCaDir, helperAsmDir, token, upstreamHost))
         {
             helperRunning = true;
             Trace.WriteLine("[HutaoProxyPlugin] helper proxy is serving.");
+            WriteHelperArgsJson();
             return;
         }
 
@@ -179,6 +195,116 @@ public sealed class HutaoProxyPluginMain : HutaoPlugin
         try { proxy?.Dispose(); } catch { }
         proxy = null;
         Trace.WriteLine("[HutaoProxyPlugin] Embedded proxy stopped.");
+    }
+
+    private void StartSettingsWatcher()
+    {
+        try
+        {
+            settingsWatcher?.Dispose();
+            settingsWatcher = null;
+            settingsDir = System.IO.Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "SnapHutaoRemastered", "Plugins", runtimeId);
+            if (!System.IO.Directory.Exists(settingsDir))
+            {
+                Logger.Write($"settings dir not found, watcher skipped: {settingsDir}");
+                return;
+            }
+            var watcher = new FileSystemWatcher(settingsDir, "*.json")
+            {
+                NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.FileName | NotifyFilters.Size,
+                IncludeSubdirectories = false,
+            };
+            watcher.Changed += OnSettingsFileChanged;
+            watcher.Created += OnSettingsFileChanged;
+            watcher.Renamed += (_, e) => OnSettingsFileChanged(watcher, new FileSystemEventArgs(WatcherChangeTypes.Changed, settingsDir, e.Name ?? ""));
+            watcher.EnableRaisingEvents = true;
+            settingsWatcher = watcher;
+            Logger.Write($"settings watcher active: {settingsDir}");
+        }
+        catch (Exception ex)
+        {
+            Logger.Write($"settings watcher failed: {ex.Message}");
+        }
+    }
+
+    private void OnSettingsFileChanged(object sender, FileSystemEventArgs e)
+    {
+        if (e.Name is not ("ProxyToken.json" or "ProxyBase.json")) return;
+        lock (syncLock)
+        {
+            syncDebounce?.Dispose();
+            syncDebounce = new System.Threading.Timer(_ =>
+            {
+                try { SyncFromSettings(); }
+                catch (Exception ex) { Logger.Write($"settings sync failed: {ex.Message}"); }
+            }, null, 1500, Timeout.Infinite);
+        }
+    }
+
+    private void SyncFromSettings()
+    {
+        if (syncInFlight) return;
+        syncInFlight = true;
+        try
+        {
+            // 以持久化文件为准（UI 保存时内存与文件同步更新）
+            string token = proxyTokenSetting?.Value ?? "";
+            string upstreamHost = TryGetUpstreamHost();
+            try
+            {
+                string f = File.ReadAllText(System.IO.Path.Combine(settingsDir, "ProxyToken.json"));
+                if (!string.IsNullOrWhiteSpace(f)) token = f.Trim('"');
+            }
+            catch { }
+            try
+            {
+                string f = File.ReadAllText(System.IO.Path.Combine(settingsDir, "ProxyBase.json"));
+                if (!string.IsNullOrWhiteSpace(f))
+                {
+                    string host = new Uri(f.Trim('"')).Host;
+                    if (host != "") upstreamHost = host;
+                }
+            }
+            catch { }
+
+            if (token == appliedToken && upstreamHost == appliedUpstream) return;
+
+            Logger.Write($"settings changed, syncing helper config (token={token.Substring(0, Math.Min(6, token.Length))}..., upstream={upstreamHost})");
+
+            if (helperRunning)
+            {
+                if (HelperProcess.RestartWithNewConfig(helperCaDir, helperAsmDir, token, upstreamHost))
+                {
+                    appliedToken = token;
+                    appliedUpstream = upstreamHost;
+                }
+            }
+            else if (proxy != null)
+            {
+                // 进程内模式: 重建代理实例以应用新配置
+                try { proxy.Dispose(); } catch { }
+                proxy = null;
+                try
+                {
+                    proxy = new EmbeddedProxy(ca!, SystemProxySwitch.ListenPort, token, upstreamHost);
+                    proxy.Start();
+                    SystemProxySwitch.Enable();
+                    appliedToken = token;
+                    appliedUpstream = upstreamHost;
+                    Logger.Write("in-process proxy restarted with new settings");
+                }
+                catch (Exception ex)
+                {
+                    Logger.Write($"in-process proxy restart failed: {ex.Message}");
+                }
+            }
+        }
+        finally
+        {
+            syncInFlight = false;
+        }
     }
 
     private void WriteHelperArgsJson()

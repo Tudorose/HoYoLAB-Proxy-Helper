@@ -30,19 +30,19 @@ internal static class HelperProcess
                 else
                 {
                     Logger.Write("helper already running");
-                }
-                // 启动时模式: 不写登录自启 Run 键; 清理可能残留的旧键。
-                string? existingExe = FindHelperExe(ownAssemblyDir);
-                if (existingExe != null)
-                {
-                    try
+                    // 启动时模式: 不写登录自启 Run 键; 清理可能残留的旧键。
+                    string? existingExe = FindHelperExe(ownAssemblyDir);
+                    if (existingExe != null)
                     {
-                        using var run = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", writable: true);
-                        run?.DeleteValue("HutaoProxyPlugin", throwOnMissingValue: false);
+                        try
+                        {
+                            using var run = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", writable: true);
+                            run?.DeleteValue("HutaoProxyPlugin", throwOnMissingValue: false);
+                        }
+                        catch { }
                     }
-                    catch { }
+                    return true;
                 }
-                return true;
             }
 
             string stableDir = caDir;
@@ -203,6 +203,52 @@ internal static class HelperProcess
         }
         catch { }
         SystemProxySwitch.Disable();
+    }
+
+    // 以插件传入的内存值同步 helper: 写入新配置文件, 杀掉所有旧 helper 进程, 按新配置重新拉起。
+    // 用于"设置保存后自动同步", 无需重启胡桃。
+    public static bool RestartWithNewConfig(string caDir, string ownAssemblyDir, string token, string upstreamHost)
+    {
+        try
+        {
+            WriteArgsJson(caDir, token, upstreamHost);
+            foreach (var p in Process.GetProcessesByName(HelperName))
+            {
+                try { p.Kill(true); } catch { }
+            }
+            process = null;
+            // 等待旧进程释放 8888, 避免 EnsureRunning 误判"already running"
+            for (int i = 0; i < 25 && IsPortAlive(); i++) Thread.Sleep(200);
+            bool ok = EnsureRunning(caDir, ownAssemblyDir, token, upstreamHost);
+            Logger.Write($"helper config sync: {(ok ? "restarted with new config" : "restart failed")}");
+            return ok;
+        }
+        catch (Exception ex)
+        {
+            Logger.Write($"helper config sync failed: {ex.Message}");
+            return false;
+        }
+    }
+
+    private static void WriteArgsJson(string caDir, string token, string upstreamHost)
+    {
+        try
+        {
+            var payload = new
+            {
+                Port = Port,
+                CaDir = caDir,
+                Token = token,
+                UpstreamHost = upstreamHost,
+                Reassert = true,
+            };
+            File.WriteAllText(Path.Combine(caDir, "ProxyHelper.args.json"),
+                System.Text.Json.JsonSerializer.Serialize(payload));
+        }
+        catch (Exception ex)
+        {
+            Logger.Write($"write args.json failed: {ex.Message}");
+        }
     }
 
     private static bool ShouldRestart(string caDir, string token, string upstreamHost)
