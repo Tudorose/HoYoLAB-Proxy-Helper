@@ -1,0 +1,11 @@
+{
+  "name": "HoYoLAB Proxy Helper",
+  "id": "HutaoProxyPlugin",
+  "version": {
+    "major": 2,
+    "minor": 1,
+    "patch": 1
+  },
+  "author": [],
+  "description": "HoYoLAB API connectivity helper for Snap Hutao."
+}
