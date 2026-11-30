@@ -3,8 +3,7 @@ name: Issue Agent
 # Thin entrypoint for the multi-repository issue agent.
 # Central workflow lives in Tudorose/AzhC-Issue-Agent.
 #
-# REQUIRED before enabling: replace 1abaae061df01b16c8522f4f3610859f26dd9363 with the full commit SHA of
-# the pushed central agent repository (pin, do not use a floating branch).
+# The reusable workflow is pinned to a full commit SHA (never a floating branch).
 
 on:
   issues:
@@ -27,9 +26,7 @@ jobs:
     if: >-
       github.repository == 'Tudorose/HoYoLAB-Proxy-Helper' &&
       (
-        (
-          github.event_name == 'issues'
-        ) ||
+        github.event_name == 'issues' ||
         (
           github.event_name == 'issue_comment' &&
           github.event.issue.pull_request == null &&
@@ -37,6 +34,8 @@ jobs:
           !contains(github.event.comment.body, 'ISSUE_AGENT_STATE_V1')
         )
       )
+    uses: Tudorose/AzhC-Issue-Agent/.github/workflows/issue-agent.yml@1abaae061df01b16c8522f4f3610859f26dd9363
+    with:
       config_path: .issue-agent.yml
       agent_repository: Tudorose/AzhC-Issue-Agent
       agent_ref: 1abaae061df01b16c8522f4f3610859f26dd9363
