@@ -1,0 +1,63 @@
+# Maintainer-owned configuration for the HoYoLAB-Proxy-Helper test repo.
+# Drives the Github-Issue-Agent (central repo: Tudorose/Github-Issue-Agent).
+# See .github/workflows/issue-agent.yml for the thin entrypoint.
+version: 1
+
+agent:
+  enabled: true
+  auto_repair: true
+  max_files_changed: 15
+  max_diff_lines: 1000
+  create_draft_pr: true
+  auto_merge: false
+
+project:
+  languages:
+    - node
+  default_branch: main
+  test_profiles:
+    node:
+      setup: []
+      tests:
+        - argv: ["node", "--test", "test"]
+          description: "Zero-dependency Node tests (per AGENTS.md)"
+      image: "node:24-bookworm-slim"
+
+security:
+  allowed_paths:
+    - "HutaoProxyPlugin/**"
+    - "ProxyHelper/**"
+    - "worker/**"
+    - "scripts/**"
+    - "test/**"
+    - "docs/**"
+  denied_paths:
+    - ".github/**"
+    - ".issue-agent.yml"
+    - ".env*"
+    - "CODEOWNERS"
+    - "SECURITY.md"
+    - "release/**"
+    - "package.json"
+  require_human_merge: true
+
+models:
+  triage:
+    provider: openrouter
+    model: "${TRIAGE_MODEL}"
+  coding:
+    provider: openrouter
+    model: "${CODING_MODEL}"
+  review:
+    provider: openrouter
+    model: "${REVIEW_MODEL}"
+  fallback:
+    - "${FALLBACK_MODEL_1}"
+    - "${FALLBACK_MODEL_2}"
+  allow_paid_models: false
+
+limits:
+  max_model_calls: 12
+  max_tool_rounds: 10
+  max_repair_iterations: 3
+  max_daily_calls: 40

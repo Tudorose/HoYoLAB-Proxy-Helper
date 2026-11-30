@@ -1,0 +1,44 @@
+name: Issue Agent
+
+# Thin entrypoint for the multi-repository issue agent.
+# Central workflow lives in Tudorose/Github-Issue-Agent.
+#
+# REQUIRED before enabling: replace YOUR_AGENT_SHA with the full commit SHA of
+# the pushed central agent repository (pin, do not use a floating branch).
+
+on:
+  issues:
+    types: [opened, edited, reopened]
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: read
+  issues: read
+  pull-requests: read
+  checks: read
+
+concurrency:
+  group: issue-agent-${{ github.repository }}-${{ github.event.issue.number || github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  agent:
+    if: >-
+      github.repository == 'Tudorose/HoYoLAB-Proxy-Helper' &&
+      github.event_name == 'issues' ||
+      (
+        github.event_name == 'issue_comment' &&
+        github.event.issue.pull_request == null &&
+        github.event.comment.user.type != 'Bot' &&
+        !contains(github.event.comment.body, 'ISSUE_AGENT_STATE_V1')
+      )
+    uses: Tudorose/Github-Issue-Agent/.github/workflows/issue-agent.yml@YOUR_AGENT_SHA
+    with:
+      config_path: .issue-agent.yml
+      agent_repository: Tudorose/Github-Issue-Agent
+      agent_ref: YOUR_AGENT_SHA
+    secrets:
+      OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+      APP_ID: ${{ secrets.ISSUE_AGENT_APP_ID }}
+      APP_PRIVATE_KEY: ${{ secrets.ISSUE_AGENT_PRIVATE_KEY }}
