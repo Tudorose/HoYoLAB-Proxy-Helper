@@ -3,7 +3,7 @@ name: Issue Agent
 # Thin entrypoint for the multi-repository issue agent.
 # Central workflow lives in Tudorose/AzhC-Issue-Agent.
 #
-# REQUIRED before enabling: replace d0dbc5d594c2484cbecc41dd274721add71bf62e with the full commit SHA of
+# REQUIRED before enabling: replace 1abaae061df01b16c8522f4f3610859f26dd9363 with the full commit SHA of
 # the pushed central agent repository (pin, do not use a floating branch).
 
 on:
@@ -39,7 +39,7 @@ jobs:
       )
       config_path: .issue-agent.yml
       agent_repository: Tudorose/AzhC-Issue-Agent
-      agent_ref: d0dbc5d594c2484cbecc41dd274721add71bf62e
+      agent_ref: 1abaae061df01b16c8522f4f3610859f26dd9363
     secrets:
       OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
       APP_ID: ${{ secrets.ISSUE_AGENT_APP_ID }}

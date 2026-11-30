@@ -1,6 +1,16 @@
 # Maintainer-owned configuration for the HoYoLAB-Proxy-Helper test repo.
-# Drives the Github-Issue-Agent (central repo: Tudorose/Github-Issue-Agent).
-# See .github/workflows/issue-agent.yml for the thin entrypoint.
+# Drives the AzhC-Issue-Agent (central repo: Tudorose/AzhC-Issue-Agent).
+#
+# Model roles (INSTRUCTOR section 8, updated):
+#   triage      = L1 initial processing: classification probability, info extraction
+#                 (Ant Digital LingDT decisions model)
+#   investigate = L1 analysis & scheduling: structured extraction, tool calls,
+#                 complex understanding, multi-round diagnosis, repair planning
+#                 (NVIDIA Nemotron 3.5 Super VL chat model with tools)
+#   coding      = L2 code repair: edit files, run tests, iterate on failures
+#                 (Particle AI Particle-1, falls back to Flint)
+#   review      = post-repair confidence evaluation of patches and other outputs
+#                 (Perplexity Decider V1.3 decisions model)
 version: 1
 
 agent:
@@ -43,13 +53,16 @@ security:
 
 models:
   triage:
-    provider: openrouter
+    provider: openrouter-decisions
     model: "${TRIAGE_MODEL}"
+  investigate:
+    provider: openrouter
+    model: "${INVESTIGATE_MODEL}"
   coding:
     provider: openrouter
     model: "${CODING_MODEL}"
   review:
-    provider: openrouter
+    provider: openrouter-decisions
     model: "${REVIEW_MODEL}"
   fallback:
     - "${FALLBACK_MODEL_1}"
