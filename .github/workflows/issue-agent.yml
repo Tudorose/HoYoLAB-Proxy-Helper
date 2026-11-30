@@ -4,6 +4,10 @@ name: Issue Agent
 # Central workflow lives in Tudorose/AzhC-Issue-Agent.
 #
 # The reusable workflow is pinned to a full commit SHA (never a floating branch).
+#
+# Permissions note: a reusable workflow cannot elevate permissions beyond what
+# the caller grants. The central investigate job needs issues:write to maintain
+# the hidden state comment, so this entry must grant it.
 
 on:
   issues:
@@ -13,7 +17,7 @@ on:
 
 permissions:
   contents: read
-  issues: read
+  issues: write
   pull-requests: read
   checks: read
 
