@@ -3,7 +3,7 @@ name: Issue Agent
 # Thin entrypoint for the multi-repository issue agent.
 # Central workflow lives in Tudorose/Github-Issue-Agent.
 #
-# REQUIRED before enabling: replace 0cf256e448c4cf0b6d08134a9726442fbafcd63c with the full commit SHA of
+# REQUIRED before enabling: replace 6eb20b328c4fd0a25981c209ce48369106a75d3a with the full commit SHA of
 # the pushed central agent repository (pin, do not use a floating branch).
 
 on:
@@ -33,11 +33,11 @@ jobs:
         github.event.comment.user.type != 'Bot' &&
         !contains(github.event.comment.body, 'ISSUE_AGENT_STATE_V1')
       )
-    uses: Tudorose/Github-Issue-Agent/.github/workflows/issue-agent.yml@0cf256e448c4cf0b6d08134a9726442fbafcd63c
+    uses: Tudorose/Github-Issue-Agent/.github/workflows/issue-agent.yml@6eb20b328c4fd0a25981c209ce48369106a75d3a
     with:
       config_path: .issue-agent.yml
       agent_repository: Tudorose/Github-Issue-Agent
-      agent_ref: 0cf256e448c4cf0b6d08134a9726442fbafcd63c
+      agent_ref: 6eb20b328c4fd0a25981c209ce48369106a75d3a
     secrets:
       OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
       APP_ID: ${{ secrets.ISSUE_AGENT_APP_ID }}
