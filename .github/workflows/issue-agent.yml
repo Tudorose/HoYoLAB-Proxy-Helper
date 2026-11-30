@@ -26,15 +26,17 @@ jobs:
   agent:
     if: >-
       github.repository == 'Tudorose/HoYoLAB-Proxy-Helper' &&
-      github.event_name == 'issues' ||
       (
-        github.event_name == 'issue_comment' &&
-        github.event.issue.pull_request == null &&
-        github.event.comment.user.type != 'Bot' &&
-        !contains(github.event.comment.body, 'ISSUE_AGENT_STATE_V1')
+        (
+          github.event_name == 'issues'
+        ) ||
+        (
+          github.event_name == 'issue_comment' &&
+          github.event.issue.pull_request == null &&
+          github.event.comment.user.type != 'Bot' &&
+          !contains(github.event.comment.body, 'ISSUE_AGENT_STATE_V1')
+        )
       )
-    uses: Tudorose/AzhC-Issue-Agent/.github/workflows/issue-agent.yml@d0dbc5d594c2484cbecc41dd274721add71bf62e
-    with:
       config_path: .issue-agent.yml
       agent_repository: Tudorose/AzhC-Issue-Agent
       agent_ref: d0dbc5d594c2484cbecc41dd274721add71bf62e
