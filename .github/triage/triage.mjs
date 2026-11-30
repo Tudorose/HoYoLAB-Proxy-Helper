@@ -12,6 +12,7 @@
  *   GITHUB_TOKEN       GitHub token（Actions 中自动注入）
  *   AI_API_KEY         LLM 密钥（兼容 OpenAI / OPENAI_API_KEY）
  *   AI_BASE_URL        兼容 OpenAI 的接口地址，默认 https://api.openai.com/v1
+ *   AI_MODEL           模型名，默认 gpt-4o-mini；可用逗号分隔多个实现故障转移
  */
 
 import fs from 'node:fs/promises';
@@ -423,6 +424,32 @@ export async function callLLM(messages, { baseUrl, apiKey, model, hint = '' }) {
   return content;
 }
 
+/** 解析逗号分隔的模型列表（支持故障转移）。 */
+export function parseModels(spec) {
+  const list = String(spec ?? '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  return [...new Set(list)];
+}
+
+/**
+ * 依次尝试 models 里的每个模型：传输层错误（429/5xx，callLLM 内部已重试）
+ * 与输出解析失败都会切换到下一个模型；全部失败才抛错。
+ */
+export async function decideWithFallback(messages, llm, callFn = callLLM) {
+  const errors = [];
+  for (const model of llm.models) {
+    try {
+      const raw = await callFn(messages, { baseUrl: llm.baseUrl, apiKey: llm.apiKey, model, hint: llm.hint });
+      return { decision: parseDecision(raw), modelUsed: model };
+    } catch (err) {
+      errors.push(`- ${model}：${err.message}`);
+    }
+  }
+  throw new Error(`所有模型（${llm.models.join(', ')}）均失败：\n${errors.join('\n')}`);
+}
+
 /* ------------------------------------------------------------------ */
 /* 分诊主流程                                                           */
 /* ------------------------------------------------------------------ */
@@ -462,8 +489,7 @@ async function triageOne(gh, cfg, llm, promptText, number, opts = {}) {
 
   const repoCtx = await buildRepoContext(gh, cfg, item);
   const messages = buildMessages({ item, comments, diff, repoCtx, cfg, promptText });
-  const raw = await callLLM(messages, llm);
-  const decision = parseDecision(raw);
+  const { decision, modelUsed } = await decideWithFallback(messages, llm);
   decision.hash = hashDecision(decision);
 
   const plan = planLabelChange(item.labels || [], decision, cfg, Boolean(lastAgent));
@@ -494,6 +520,7 @@ async function triageOne(gh, cfg, llm, promptText, number, opts = {}) {
     kind: isPR ? 'pr' : 'issue',
     title: item.title,
     decision,
+    modelUsed,
     plan,
     alreadyPosted,
     applied,
@@ -554,19 +581,20 @@ async function loadConfig(explicitPath) {
 }
 
 function writeSummary(results, dryRun) {
+  const cell = (v) => String(v ?? '').replace(/\|/g, '/').replace(/\r?\n/g, '；').slice(0, 220);
   const rows = results.map((r) => {
-    if (r.skipped) return `| #${r.number} | — | — | 跳过 | — | ${r.skipped} |`;
-    if (r.error) return `| #${r.number} | — | — | ⚠️ 失败 | — | ${r.error} |`;
-    return `| #${r.number} | ${r.kind} | \`${r.decision.category}\` | \`${r.decision.state}\` | ${Math.round(r.decision.confidence * 100)}% | ${String(r.decision.summary || '').replace(/\|/g, '/')} |`;
+    if (r.skipped) return `| #${r.number} | — | — | 跳过 | — | — | ${cell(r.skipped)} |`;
+    if (r.error) return `| #${r.number} | — | — | ⚠️ 失败 | — | — | ${cell(r.error)} |`;
+    return `| #${r.number} | ${r.kind} | \`${r.decision.category}\` | \`${r.decision.state}\` | ${Math.round(r.decision.confidence * 100)}% | ${cell(r.modelUsed)} | ${cell(r.decision.summary)} |`;
   });
   return [
     '## Triage 结果',
     '',
     dryRun ? '> 本次为 **dry-run**：未写入任何标签或评论。' : '',
     '',
-    '| 编号 | 类型 | 分类 | 状态 | 置信度 | 摘要 |',
-    '|---|---|---|---|---|---|',
-    ...(rows.length ? rows : ['| — | — | — | — | — | 没有需要分诊的条目 |']),
+    '| 编号 | 类型 | 分类 | 状态 | 置信度 | 模型 | 摘要 |',
+    '|---|---|---|---|---|---|---|',
+    ...(rows.length ? rows : ['| — | — | — | — | — | — | 没有需要分诊的条目 |']),
     '',
   ]
     .filter(Boolean)
@@ -594,13 +622,17 @@ async function main(argv) {
     (useGithubModels
       ? 'https://models.github.ai/inference'
       : process.env.AI_BASE_URL || 'https://api.openai.com/v1');
-  const model =
+  const modelSpec =
     args.model || process.env.AI_MODEL || (useGithubModels ? 'openai/gpt-4o-mini' : 'gpt-4o-mini');
+  const models = parseModels(modelSpec);
+  if (!models.length) {
+    throw new Error('AI_MODEL 为空：至少需要一个模型名，可用逗号分隔多个实现故障转移');
+  }
 
   const llm = {
     baseUrl,
     apiKey: process.env.AI_API_KEY || process.env.OPENAI_API_KEY || (useGithubModels ? process.env.GITHUB_TOKEN : ''),
-    model,
+    models,
     hint: useGithubModels
       ? '提示：GitHub Models 未对该仓库开放（网关返回占位响应 "OK"）。请在仓库 Secret 配置 AI_API_KEY，并按需设置 AI_BASE_URL / AI_MODEL。'
       : '',
