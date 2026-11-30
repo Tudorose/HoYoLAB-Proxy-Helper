@@ -38,11 +38,11 @@ jobs:
           !contains(github.event.comment.body, 'ISSUE_AGENT_STATE_V1')
         )
       )
-    uses: Tudorose/AzhC-Issue-Agent/.github/workflows/issue-agent.yml@fe0aca70865cf86184c964b73341a4d143ca096b
+    uses: Tudorose/AzhC-Issue-Agent/.github/workflows/issue-agent.yml@343a21fbf0334d975eb5054cd34f1ab16649eed7
     with:
       config_path: .issue-agent.yml
       agent_repository: Tudorose/AzhC-Issue-Agent
-      agent_ref: fe0aca70865cf86184c964b73341a4d143ca096b
+      agent_ref: 343a21fbf0334d975eb5054cd34f1ab16649eed7
     secrets:
       OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
       APP_ID: ${{ secrets.ISSUE_AGENT_APP_ID }}
