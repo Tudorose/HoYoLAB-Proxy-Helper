@@ -390,8 +390,17 @@ export async function callLLM(messages, { baseUrl, apiKey, model, hint = '' }) {
       body: JSON.stringify(body),
     });
 
-  let res = await send({ ...payload, response_format: { type: 'json_object' } });
-  if (res.status === 400) res = await send(payload); // 提供方不支持 response_format
+  // 429/5xx 指数退避重试（推理型免费模型如 glm-4.6v-flash 高峰期常见 1305 限流）
+  let res = null;
+  for (let attempt = 0; attempt < 4; attempt++) {
+    res = await send(attempt === 0 ? { ...payload, response_format: { type: 'json_object' } } : payload);
+    if (res.status === 400 && attempt === 0) continue; // 提供方不支持 response_format，去掉后重试
+    if ((res.status === 429 || res.status >= 500) && attempt < 3) {
+      await new Promise((r) => setTimeout(r, 5000 * 2 ** attempt));
+      continue;
+    }
+    break;
+  }
 
   if (!res.ok) {
     const text = await res.text().catch(() => '');
