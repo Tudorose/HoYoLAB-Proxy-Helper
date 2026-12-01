@@ -31,8 +31,9 @@ project:
       tests:
         - argv: ["node", "--test", "test/*.test.mjs"]
           description: "Zero-dependency Node tests (per AGENTS.md)"
-      image: "node:24-bookworm-slim"
-
+      # Digest-pinned and centrally approved (policy.yml -> sandbox.images).
+      # A bare tag is rejected; only a central maintainer may bump the digest.
+      image: "node:24-bookworm-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f"
 security:
   allowed_paths:
     - "HutaoProxyPlugin/**"
