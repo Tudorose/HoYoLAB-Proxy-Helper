@@ -43,7 +43,7 @@ concurrency:
 
 env:
   AGENT_REPOSITORY: ${{ github.repository_owner }}/AzhC-Issue-Agent
-  AGENT_REF: d3362cae760df96c5f6a69d7b546f83706e2ed44
+  AGENT_REF: c61d4cc98ee01c07793f832ebd77597143aa0eb6
 
 jobs:
   # ---------------------------------------------------------------------------
@@ -541,15 +541,29 @@ jobs:
         with:
           python-version: "3.12"
 
+      # ISSUE_AGENT_APP_SLUG is a repository/organization Actions *variable*
+      # (not a secret: a slug is not a credential). It is REQUIRED: resolve
+      # refuses to run without it and matches the PR author exactly against
+      # `<slug>[bot]` -- there is no fuzzy fallback.
+      - name: Require ISSUE_AGENT_APP_SLUG
+        env:
+          APP_SLUG: ${{ vars.ISSUE_AGENT_APP_SLUG }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$APP_SLUG" ]]; then
+            echo "::error::ISSUE_AGENT_APP_SLUG variable is not set. Add it under Settings > Secrets and variables > Actions > Variables (value = the GitHub App slug, e.g. github-issue-agent). Resolve refuses to run without it."
+            exit 1
+          fi
+
       - name: Mark linked issue resolved after verification
         env:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-          APP_SLUG: ${{ vars.ISSUE_AGENT_APP_SLUG }}
+          ISSUE_AGENT_APP_SLUG: ${{ vars.ISSUE_AGENT_APP_SLUG }}
         run: |
           set -euo pipefail
           python agent-src/scripts/lifecycle.py resolve-issue \
             --repository "$REPOSITORY" --pr-number "$PR_NUMBER" \
-            --default-branch "$DEFAULT_BRANCH" --expected-app-slug "$APP_SLUG"
+            --default-branch "$DEFAULT_BRANCH" --expected-app-slug "$ISSUE_AGENT_APP_SLUG"
