@@ -43,7 +43,7 @@ concurrency:
 
 env:
   AGENT_REPOSITORY: ${{ github.repository_owner }}/AzhC-Issue-Agent
-  AGENT_REF: e5c01497a4501e86eb92155880f3f5c37af7d8e0
+  AGENT_REF: d3362cae760df96c5f6a69d7b546f83706e2ed44
 
 jobs:
   # ---------------------------------------------------------------------------
@@ -138,6 +138,24 @@ jobs:
             echo "comment=$RUNNER_TEMP/comment.json" >> "$GITHUB_OUTPUT"
           fi
           echo "issues: $issues (event=$event_name, base=$default_branch@$base_sha)"
+
+      - name: Preflight (non-blocking)
+        env:
+          APP_SLUG: ${{ vars.ISSUE_AGENT_APP_SLUG }}
+          HAS_KEY: ${{ secrets.OPENROUTER_API_KEY != '' }}
+          HAS_APP: ${{ secrets.ISSUE_AGENT_APP_ID != '' && secrets.ISSUE_AGENT_PRIVATE_KEY != '' }}
+          CODING_MODEL: ${{ vars.CODING_MODEL }}
+        run: |
+          set -euo pipefail
+          echo "preflight: openrouter_key=$HAS_KEY app_credentials=$HAS_APP coding_model=${CODING_MODEL:-<unset>}"
+          if [[ -z "$HAS_KEY" || "$HAS_KEY" == "false" ]]; then
+            echo "::error::OPENROUTER_API_KEY secret is missing; the coding stage cannot call any model"
+          fi
+          if [[ -z "$APP_SLUG" ]]; then
+            echo "::warning::ISSUE_AGENT_APP_SLUG variable is not set; resolve will accept any [bot] whose name contains issue-agent/github-actions. Set it to the App slug (e.g. github-issue-agent)."
+          else
+            echo "preflight: app_slug=$APP_SLUG"
+          fi
 
       - name: Upload comment payload
         if: github.event_name == 'issue_comment'
