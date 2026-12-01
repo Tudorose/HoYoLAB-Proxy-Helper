@@ -29,7 +29,7 @@ project:
     node:
       setup: []
       tests:
-        - argv: ["node", "--test", "test"]
+        - argv: ["node", "--test", "test/*.test.mjs"]
           description: "Zero-dependency Node tests (per AGENTS.md)"
       image: "node:24-bookworm-slim"
 
@@ -53,7 +53,7 @@ security:
 
 models:
   triage:
-    provider: openrouter-decisions
+    provider: openrouter
     model: "${TRIAGE_MODEL}"
   investigate:
     provider: openrouter
