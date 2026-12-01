@@ -10,7 +10,8 @@
 #   coding      = L2 code repair: edit files, run tests, iterate on failures
 #                 (Particle AI Particle-1, falls back to Flint)
 #   review      = post-repair confidence evaluation of patches and other outputs
-#                 (Perplexity Decider V1.3 decisions model)
+#                 (a catalog-listed chat model distinct from coding; the /decisions
+#                  alpha models have no verifiable price and are refused by policy)
 # Merge gate, pricing ceilings, model allow-lists and tool whitelist are central
 # policy (Tudorose/AzhC-Issue-Agent policy.yml); they are intentionally not set here.
 version: 1
@@ -62,7 +63,11 @@ models:
     provider: openrouter
     model: "${CODING_MODEL}"
   review:
-    provider: openrouter-decisions
+    # Chat model with structured JSON output (ReviewerAgent parses a strict
+    # ReviewVerdict). The /decisions alpha endpoint has no price catalog entry,
+    # so the fail-closed pricing gate refuses it; review must be a catalog-listed
+    # model that differs from the coding model.
+    provider: openrouter
     model: "${REVIEW_MODEL}"
   fallback:
     - "${FALLBACK_MODEL_1}"
