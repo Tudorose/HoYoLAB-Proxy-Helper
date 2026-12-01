@@ -1,4 +1,4 @@
-// worker.js — HoYoLAB reverse proxy worker.
+// worker.js — HoYoLAB reverse proxy worker with GitHub mirror support.
 //
 // Access control: every request must carry the proxy token equal to the
 // PROXY_TOKEN secret configured for this Worker (Cloudflare dashboard ->
@@ -15,9 +15,19 @@ export default {
     }
 
     const url = new URL(request.url);
-    const originalHost = request.headers.get("x-original-host");
-    url.hostname = originalHost || "bbs-api-os.hoyolab.com";
-    url.protocol = "https:";
+
+    // Handle /gh/<path> prefix for GitHub mirror
+    if (url.pathname.startsWith("/gh/")) {
+      const githubPath = url.pathname.slice(4); // Remove "/gh/" prefix
+      url.hostname = "github.com";
+      url.pathname = githubPath;
+      url.protocol = "https:";
+    } else {
+      // Default HoYoLAB reverse proxy behavior
+      const originalHost = request.headers.get("x-original-host");
+      url.hostname = originalHost || "bbs-api-os.hoyolab.com";
+      url.protocol = "https:";
+    }
 
     const headers = new Headers(request.headers);
     headers.delete("x-proxy-token");
