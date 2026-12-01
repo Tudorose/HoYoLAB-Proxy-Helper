@@ -43,7 +43,7 @@ concurrency:
 
 env:
   AGENT_REPOSITORY: ${{ github.repository_owner }}/AzhC-Issue-Agent
-  AGENT_REF: 816a92b2bdb02f3a91600a135279155433fb1148
+  AGENT_REF: 2c95d8f7e93a39e5527359abdc5e581ab43cac76
 
 jobs:
   # ---------------------------------------------------------------------------
@@ -392,6 +392,14 @@ jobs:
         env:
           TARGET_PATH: ${{ github.workspace }}/target
           ISSUE_AGENT_POLICY: ${{ github.workspace }}/wheelhouse/policy.yml
+          # Non-secret model ids: the testing job must load and clamp the same
+          # target configuration the coding stage used (no key is ever present).
+          CODING_MODEL: ${{ vars.CODING_MODEL }}
+          TRIAGE_MODEL: ${{ vars.TRIAGE_MODEL }}
+          INVESTIGATE_MODEL: ${{ vars.INVESTIGATE_MODEL }}
+          REVIEW_MODEL: ${{ vars.REVIEW_MODEL }}
+          FALLBACK_MODEL_1: ${{ vars.FALLBACK_MODEL_1 }}
+          FALLBACK_MODEL_2: ${{ vars.FALLBACK_MODEL_2 }}
           OPENROUTER_API_KEY: ""
           GH_TOKEN: ""
           GITHUB_TOKEN: ""
