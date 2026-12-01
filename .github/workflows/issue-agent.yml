@@ -43,7 +43,7 @@ concurrency:
 
 env:
   AGENT_REPOSITORY: ${{ github.repository_owner }}/AzhC-Issue-Agent
-  AGENT_REF: a0774aabf1a14b599106229044335349489cc4bd
+  AGENT_REF: 0f0a3cf2c70c33497a83eef4f20170e677cca1e3
 
 jobs:
   # ---------------------------------------------------------------------------
