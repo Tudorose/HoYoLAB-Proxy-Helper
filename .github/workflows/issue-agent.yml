@@ -43,14 +43,14 @@ concurrency:
 
 env:
   AGENT_REPOSITORY: ${{ github.repository_owner }}/AzhC-Issue-Agent
-  AGENT_REF: 4118e61161a70aec9785434037c376fb7de2c02f
+  AGENT_REF: a0774aabf1a14b599106229044335349489cc4bd
 
 jobs:
   # ---------------------------------------------------------------------------
-  # Resolve which issue this run is about. Recovery runs discover every stale
-  # unfinished issue here (read-only) and turn them into a matrix.
+  # Prepare: resolve which issue(s) this run is about. Recovery runs discover
+  # every stale unfinished issue here (read-only) and turn them into a matrix.
   # ---------------------------------------------------------------------------
-  resolve:
+  prepare:
     if: >-
       github.event_name == 'issues' ||
       github.event_name == 'issue_comment' ||
@@ -153,8 +153,8 @@ jobs:
   # executes target repository code; writes only the state comment on issues.
   # ---------------------------------------------------------------------------
   coding:
-    needs: resolve
-    if: needs.resolve.outputs.issue_numbers != '[]'
+    needs: prepare
+    if: needs.prepare.outputs.issue_numbers != '[]'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -164,7 +164,7 @@ jobs:
       fail-fast: false
       max-parallel: 1
       matrix:
-        issue_number: ${{ fromJSON(needs.resolve.outputs.issue_numbers) }}
+        issue_number: ${{ fromJSON(needs.prepare.outputs.issue_numbers) }}
     outputs:
       has_patch: ${{ steps.agent.outputs.has_patch }}
       state: ${{ steps.agent.outputs.state }}
@@ -172,7 +172,7 @@ jobs:
       - name: Checkout target repository at the default branch SHA
         uses: actions/checkout@v4
         with:
-          ref: ${{ needs.resolve.outputs.base_sha }}
+          ref: ${{ needs.prepare.outputs.base_sha }}
           path: target
           persist-credentials: false
 
@@ -204,7 +204,7 @@ jobs:
         run: python -m pip install --disable-pip-version-check "./agent-src"
 
       - name: Download comment payload
-        if: needs.resolve.outputs.event_name == 'issue_comment'
+        if: needs.prepare.outputs.event_name == 'issue_comment'
         uses: actions/download-artifact@v4
         with:
           name: issue-agent-comment
@@ -213,10 +213,10 @@ jobs:
       - name: Build normalized event payload
         env:
           GH_TOKEN: ${{ github.token }}
-          REPOSITORY: ${{ needs.resolve.outputs.repository }}
+          REPOSITORY: ${{ needs.prepare.outputs.repository }}
           ISSUE_NUMBER: ${{ matrix.issue_number }}
-          EVENT_NAME: ${{ needs.resolve.outputs.event_name }}
-          EVENT_ACTION: ${{ needs.resolve.outputs.event_action || 'opened' }}
+          EVENT_NAME: ${{ needs.prepare.outputs.event_name }}
+          EVENT_ACTION: ${{ needs.prepare.outputs.event_action || 'opened' }}
         run: |
           set -euo pipefail
           # Every run re-reads the issue; the event payload only supplies the
@@ -251,7 +251,7 @@ jobs:
         env:
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           GITHUB_TOKEN: ${{ github.token }}
-          REPOSITORY: ${{ needs.resolve.outputs.repository }}
+          REPOSITORY: ${{ needs.prepare.outputs.repository }}
           ISSUE_NUMBER: ${{ matrix.issue_number }}
           CODING_MODEL: ${{ vars.CODING_MODEL }}
           TRIAGE_MODEL: ${{ vars.TRIAGE_MODEL }}
@@ -266,7 +266,7 @@ jobs:
             --config "$GITHUB_WORKSPACE/target/.issue-agent.yml" \
             --issue "$ISSUE_NUMBER" \
             --repository "$REPOSITORY" \
-            --target-ref "${{ needs.resolve.outputs.base_sha }}" \
+            --target-ref "${{ needs.prepare.outputs.base_sha }}" \
             --event-file "$GITHUB_WORKSPACE/agent-event.json" \
             --output-dir "$GITHUB_WORKSPACE"
 
@@ -282,7 +282,7 @@ jobs:
       # ISSUE_AGENT_PRIVATE_KEY. Verified locally: a clean venv installs with
       # PIP_NO_INDEX=1 and runs `python -m issue_agent test --help`.
       - name: Build offline wheelhouse for credential-less stages
-        if: matrix.issue_number == fromJSON(needs.resolve.outputs.issue_numbers)[0]
+        if: matrix.issue_number == fromJSON(needs.prepare.outputs.issue_numbers)[0]
         run: |
           set -euo pipefail
           house="$RUNNER_TEMP/wheelhouse"
@@ -295,7 +295,7 @@ jobs:
           echo "wheelhouse: $(ls "$house"/*.whl | wc -l) wheels"
 
       - name: Upload wheelhouse
-        if: matrix.issue_number == fromJSON(needs.resolve.outputs.issue_numbers)[0]
+        if: matrix.issue_number == fromJSON(needs.prepare.outputs.issue_numbers)[0]
         uses: actions/upload-artifact@v4
         with:
           name: issue-agent-wheelhouse
@@ -325,7 +325,7 @@ jobs:
   # No model key, no GitHub write token, no Docker socket, no App private key.
   # ---------------------------------------------------------------------------
   testing:
-    needs: [resolve, coding]
+    needs: [prepare, coding]
     if: needs.coding.outputs.has_patch == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -335,12 +335,12 @@ jobs:
       fail-fast: false
       max-parallel: 1
       matrix:
-        issue_number: ${{ fromJSON(needs.resolve.outputs.issue_numbers) }}
+        issue_number: ${{ fromJSON(needs.prepare.outputs.issue_numbers) }}
     steps:
       - name: Checkout target repository at the recorded SHA
         uses: actions/checkout@v4
         with:
-          ref: ${{ needs.resolve.outputs.base_sha }}
+          ref: ${{ needs.prepare.outputs.base_sha }}
           path: target
           persist-credentials: false
 
@@ -400,7 +400,7 @@ jobs:
   # target code; revalidates the patch against the maintainer policy.
   # ---------------------------------------------------------------------------
   publish:
-    needs: [resolve, coding, testing]
+    needs: [prepare, coding, testing]
     if: needs.coding.outputs.has_patch == 'true' && needs.testing.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -409,7 +409,7 @@ jobs:
       fail-fast: false
       max-parallel: 1
       matrix:
-        issue_number: ${{ fromJSON(needs.resolve.outputs.issue_numbers) }}
+        issue_number: ${{ fromJSON(needs.prepare.outputs.issue_numbers) }}
     steps:
       - name: Setup Python
         uses: actions/setup-python@v5
@@ -439,7 +439,7 @@ jobs:
       - name: Checkout target repository (base ref, for revalidation)
         uses: actions/checkout@v4
         with:
-          ref: ${{ needs.resolve.outputs.base_ref }}
+          ref: ${{ needs.prepare.outputs.base_ref }}
           path: target
           persist-credentials: false
 
@@ -458,10 +458,10 @@ jobs:
       - name: Publish draft PR
         env:
           GH_TOKEN: ${{ steps.target-token.outputs.token }}
-          REPOSITORY: ${{ needs.resolve.outputs.repository }}
+          REPOSITORY: ${{ needs.prepare.outputs.repository }}
           ISSUE_NUMBER: ${{ matrix.issue_number }}
-          BASE_REF: ${{ needs.resolve.outputs.base_ref }}
-          BASE_SHA: ${{ needs.resolve.outputs.base_sha }}
+          BASE_REF: ${{ needs.prepare.outputs.base_ref }}
+          BASE_SHA: ${{ needs.prepare.outputs.base_sha }}
           AGENT_SLUG: ${{ github.event.repository.name }}
         run: |
           set -euo pipefail
