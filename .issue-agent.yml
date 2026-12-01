@@ -11,6 +11,8 @@
 #                 (Particle AI Particle-1, falls back to Flint)
 #   review      = post-repair confidence evaluation of patches and other outputs
 #                 (Perplexity Decider V1.3 decisions model)
+# Merge gate, pricing ceilings, model allow-lists and tool whitelist are central
+# policy (Tudorose/AzhC-Issue-Agent policy.yml); they are intentionally not set here.
 version: 1
 
 agent:
@@ -18,8 +20,6 @@ agent:
   auto_repair: true
   max_files_changed: 15
   max_diff_lines: 1000
-  create_draft_pr: true
-  auto_merge: false
 
 project:
   languages:
@@ -49,7 +49,6 @@ security:
     - "SECURITY.md"
     - "release/**"
     - "package.json"
-  require_human_merge: true
 
 models:
   triage:
@@ -67,7 +66,6 @@ models:
   fallback:
     - "${FALLBACK_MODEL_1}"
     - "${FALLBACK_MODEL_2}"
-  allow_paid_models: false
 
 limits:
   max_model_calls: 12

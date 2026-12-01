@@ -1,75 +1,90 @@
 name: Issue Agent
 
-# Local target-repository workflow.
-# - Target repository is public and hosts only this thin workflow.
-# - Central repository is private and is checked out with a read-only App token.
-# - Model runs and GitHub writes use separate short-lived tokens.
+# Thin target-repository workflow implementing the four-stage isolation:
+#
+#   coding   : holds the model key, NEVER executes target repository code
+#   testing  : executes target code, holds NO credentials at all
+#   review   : holds the model key, reads the test report, NEVER executes target code
+#   publish  : holds a short-lived GitHub App write token, NEVER executes target code
+#
+# Stages exchange artifacts only (task id, patch sha, test report). The
+# target repository hosts only this file; the agent code is checked out from
+# the pinned private central repository.
 
 on:
   issues:
     types: [opened, edited, reopened]
   issue_comment:
     types: [created]
+  pull_request:
+    types: [closed]
+  schedule:
+    # Recovery of interrupted tasks. The scheduled run reads the issue
+    # timeline and runs the agent directly; it never re-dispatch Actions and
+    # needs no `actions: write` permission.
+    - cron: "23 3 * * *"
   workflow_dispatch:
     inputs:
       issue_number:
-        description: "Issue number to process"
-        required: true
+        description: "Issue number to process (leave empty to recover all stale issues)"
+        required: false
         type: string
+        default: ""
 
+# Default: read-only. Each job widens only what it strictly needs.
 permissions:
   contents: read
-  issues: write
-  pull-requests: read
-  checks: read
 
+# One automatic task per repository at a time (INSTRUCTOR 11). GitHub keeps a
+# single pending run per group, and every run reloads the full issue state.
 concurrency:
-  group: issue-agent-${{ github.repository }}-${{ github.event.issue.number || inputs.issue_number || github.run_id }}
+  group: issue-agent-${{ github.repository }}
   cancel-in-progress: false
 
+env:
+  AGENT_REPOSITORY: ${{ github.repository_owner }}/AzhC-Issue-Agent
+  AGENT_REF: 4118e61161a70aec9785434037c376fb7de2c02f
+
 jobs:
-  agent:
+  # ---------------------------------------------------------------------------
+  # Resolve which issue this run is about. Recovery runs discover every stale
+  # unfinished issue here (read-only) and turn them into a matrix.
+  # ---------------------------------------------------------------------------
+  resolve:
     if: >-
-      github.repository == 'Tudorose/HoYoLAB-Proxy-Helper' &&
-      (
-        github.event_name == 'issues' ||
-        github.event_name == 'workflow_dispatch' ||
-        (
-          github.event_name == 'issue_comment' &&
-          github.event.issue.pull_request == null &&
-          github.event.comment.user.type != 'Bot' &&
-          !contains(github.event.comment.body, 'ISSUE_AGENT_STATE_V1')
-        )
-      )
+      github.event_name == 'issues' ||
+      github.event_name == 'issue_comment' ||
+      github.event_name == 'schedule' ||
+      github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: read
     outputs:
-      has_patch: ${{ steps.agent.outputs.has_patch }}
-      state: ${{ steps.agent.outputs.state }}
-
+      issue_numbers: ${{ steps.resolve.outputs.issue_numbers }}
+      event_name: ${{ steps.resolve.outputs.event_name }}
+      event_action: ${{ steps.resolve.outputs.event_action }}
+      comment: ${{ steps.resolve.outputs.comment }}
+      repository: ${{ steps.resolve.outputs.repository }}
+      base_ref: ${{ steps.resolve.outputs.base_ref }}
+      base_sha: ${{ steps.resolve.outputs.base_sha }}
     steps:
-      - name: Checkout target repository
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ github.ref }}
-          path: target
-          persist-credentials: false
-
       - name: Create central repository read token
         id: central-token
         uses: actions/create-github-app-token@v2
         with:
           app-id: ${{ secrets.ISSUE_AGENT_APP_ID }}
           private-key: ${{ secrets.ISSUE_AGENT_PRIVATE_KEY }}
-          owner: Tudorose
+          owner: ${{ github.repository_owner }}
           repositories: AzhC-Issue-Agent
           permission-contents: read
 
       - name: Checkout private central agent repository
         uses: actions/checkout@v4
         with:
-          repository: Tudorose/AzhC-Issue-Agent
-          ref: 6783c34099264dc4d5d4bea708ca7abb87dbfcca
+          repository: ${{ env.AGENT_REPOSITORY }}
+          ref: ${{ env.AGENT_REF }}
           token: ${{ steps.central-token.outputs.token }}
           path: agent-src
           persist-credentials: false
@@ -79,52 +94,165 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install agent from private central repository
-        run: |
-          set -euo pipefail
-          python -m pip install --disable-pip-version-check "./agent-src"
+      - name: Install agent
+        run: python -m pip install --disable-pip-version-check "./agent-src"
 
-      - name: Build normalized issue event payload
+      - name: Resolve issue number(s), base ref and event
+        id: resolve
         env:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
-          ISSUE_NUMBER: ${{ github.event.issue.number || inputs.issue_number }}
+          INPUT_ISSUE: ${{ inputs.issue_number }}
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_ACTION: ${{ github.event.action || '' }}
+          EVENT_ISSUE: ${{ github.event.issue.number || '' }}
+          COMMENT_JSON: ${{ toJSON(github.event.comment) }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch || github.event.repository.default_branch }}
         run: |
           set -euo pipefail
-          gh api "repos/$REPOSITORY/issues/$ISSUE_NUMBER" > "$GITHUB_WORKSPACE/issue.json"
+          default_branch="$(gh api "repos/$REPOSITORY" --jq .default_branch)"
+          base_sha="$(gh api "repos/$REPOSITORY/commits/$default_branch" --jq .sha)"
+          [[ "$base_sha" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::invalid base SHA"; exit 1; }
+          event_name="$EVENT_NAME"
+          [[ "$event_name" == "schedule" ]] && event_name="recovery"
+          if [[ "$event_name" == "workflow_dispatch" && -z "$INPUT_ISSUE" ]]; then
+            event_name="recovery"
+          fi
+          if [[ "$event_name" == "recovery" ]]; then
+            issues="$(python -m issue_agent.recovery --repository "$REPOSITORY" --stale-after-minutes 120 | python -c 'import json,sys; print(json.dumps([c["issue_number"] for c in json.load(sys.stdin)]))')"
+          elif [[ -n "$INPUT_ISSUE" ]]; then
+            issues="[$INPUT_ISSUE]"
+          else
+            issues="[$EVENT_ISSUE]"
+          fi
+          echo "issue_numbers=$issues" >> "$GITHUB_OUTPUT"
+          echo "event_name=$event_name" >> "$GITHUB_OUTPUT"
+          echo "event_action=$EVENT_ACTION" >> "$GITHUB_OUTPUT"
+          echo "repository=$REPOSITORY" >> "$GITHUB_OUTPUT"
+          echo "base_ref=$default_branch" >> "$GITHUB_OUTPUT"
+          echo "base_sha=$base_sha" >> "$GITHUB_OUTPUT"
+          # The triggering comment (if any) is passed verbatim; the coding job
+          # re-reads the issue from the API and only uses this for the comment.
+          if [[ "$event_name" == "issue_comment" ]]; then
+            printf '%s' "$COMMENT_JSON" > "$RUNNER_TEMP/comment.json"
+            echo "comment=$RUNNER_TEMP/comment.json" >> "$GITHUB_OUTPUT"
+          fi
+          echo "issues: $issues (event=$event_name, base=$default_branch@$base_sha)"
+
+      - name: Upload comment payload
+        if: github.event_name == 'issue_comment'
+        uses: actions/upload-artifact@v4
+        with:
+          name: issue-agent-comment
+          path: ${{ runner.temp }}/comment.json
+          retention-days: 1
+          if-no-files-found: ignore
+
+  # ---------------------------------------------------------------------------
+  # Stage A + C: analysis, coding and review. Holds OPENROUTER_API_KEY; never
+  # executes target repository code; writes only the state comment on issues.
+  # ---------------------------------------------------------------------------
+  coding:
+    needs: resolve
+    if: needs.resolve.outputs.issue_numbers != '[]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      issues: write
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        issue_number: ${{ fromJSON(needs.resolve.outputs.issue_numbers) }}
+    outputs:
+      has_patch: ${{ steps.agent.outputs.has_patch }}
+      state: ${{ steps.agent.outputs.state }}
+    steps:
+      - name: Checkout target repository at the default branch SHA
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.resolve.outputs.base_sha }}
+          path: target
+          persist-credentials: false
+
+      - name: Create central repository read token
+        id: central-token
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ secrets.ISSUE_AGENT_APP_ID }}
+          private-key: ${{ secrets.ISSUE_AGENT_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: AzhC-Issue-Agent
+          permission-contents: read
+
+      - name: Checkout private central agent repository
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.AGENT_REPOSITORY }}
+          ref: ${{ env.AGENT_REF }}
+          token: ${{ steps.central-token.outputs.token }}
+          path: agent-src
+          persist-credentials: false
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install agent
+        run: python -m pip install --disable-pip-version-check "./agent-src"
+
+      - name: Download comment payload
+        if: needs.resolve.outputs.event_name == 'issue_comment'
+        uses: actions/download-artifact@v4
+        with:
+          name: issue-agent-comment
+          path: event
+
+      - name: Build normalized event payload
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ needs.resolve.outputs.repository }}
+          ISSUE_NUMBER: ${{ matrix.issue_number }}
+          EVENT_NAME: ${{ needs.resolve.outputs.event_name }}
+          EVENT_ACTION: ${{ needs.resolve.outputs.event_action || 'opened' }}
+        run: |
+          set -euo pipefail
+          # Every run re-reads the issue; the event payload only supplies the
+          # event name/action and the newest comment (INSTRUCTOR 4.1).
+          gh api "repos/$REPOSITORY/issues/$ISSUE_NUMBER" > issue.json
           python - <<'PY'
           import json, os
+          from pathlib import Path
           from issue_agent.events import normalize_github_event
 
           repo = os.environ["REPOSITORY"]
-          with open("issue.json", encoding="utf-8") as f:
-              issue = json.load(f)
-
+          issue = json.loads(Path("issue.json").read_text(encoding="utf-8"))
           raw = {
-              "event_name": "issues",
-              "action": "opened",
+              "event_name": os.environ["EVENT_NAME"],
+              "action": os.environ["EVENT_ACTION"] or "opened",
               "issue": issue,
               "repository": {"full_name": repo},
-              "sender": issue.get("user", {"login": "Tudorose", "type": "User"}),
+              "sender": issue.get("user") or {"login": "", "type": "User"},
           }
-          envelope = normalize_github_event(raw)
-          with open("agent-event.json", "w", encoding="utf-8") as f:
-              f.write(envelope.model_dump_json(indent=2))
+          comment_path = Path("event/comment.json")
+          if raw["event_name"] == "issue_comment" and comment_path.is_file():
+              raw["comment"] = json.loads(comment_path.read_text(encoding="utf-8") or "null") or {}
+              if raw["comment"].get("user"):
+                  raw["sender"] = raw["comment"]["user"]
+          Path("agent-event.json").write_text(
+              normalize_github_event(raw).model_dump_json(indent=2), encoding="utf-8"
+          )
           PY
 
-      - name: Debug event payload keys
-        run: |
-          set -euo pipefail
-          python -c 'import json; d=json.load(open("agent-event.json")); print("schema_version:", d.get("schema_version")); print("event:", d.get("event")); print("repository:", d.get("repository", {}).get("full_name")); print("issue number:", d.get("issue", {}).get("number")); print("labels:", d.get("issue", {}).get("labels")); print("ready-for-agent:", "ready-for-agent" in (d.get("issue", {}).get("labels") or []))'
-
-      - name: Run issue agent
+      - name: Run analysis / coding / review stage
         id: agent
         env:
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           GITHUB_TOKEN: ${{ github.token }}
-          REPOSITORY: ${{ github.repository }}
-          ISSUE_NUMBER: ${{ github.event.issue.number || inputs.issue_number }}
-          TARGET_PATH: ${{ github.workspace }}/target
+          REPOSITORY: ${{ needs.resolve.outputs.repository }}
+          ISSUE_NUMBER: ${{ matrix.issue_number }}
           CODING_MODEL: ${{ vars.CODING_MODEL }}
           TRIAGE_MODEL: ${{ vars.TRIAGE_MODEL }}
           INVESTIGATE_MODEL: ${{ vars.INVESTIGATE_MODEL }}
@@ -134,11 +262,11 @@ jobs:
         run: |
           set -euo pipefail
           python -m issue_agent.cli process \
-            --repository-dir "$TARGET_PATH" \
-            --config "$TARGET_PATH/.issue-agent.yml" \
+            --repository-dir "$GITHUB_WORKSPACE/target" \
+            --config "$GITHUB_WORKSPACE/target/.issue-agent.yml" \
             --issue "$ISSUE_NUMBER" \
             --repository "$REPOSITORY" \
-            --target-ref "$GITHUB_SHA" \
+            --target-ref "${{ needs.resolve.outputs.base_sha }}" \
             --event-file "$GITHUB_WORKSPACE/agent-event.json" \
             --output-dir "$GITHUB_WORKSPACE"
 
@@ -147,45 +275,245 @@ jobs:
           echo "has_patch=$has_patch" >> "$GITHUB_OUTPUT"
           echo "state=$state" >> "$GITHUB_OUTPUT"
 
-      - name: Upload patch and result
+      # The testing / publish stages must not hold the App private key, but the
+      # central repository is private. Build a self-contained wheelhouse (agent
+      # wheel + every dependency wheel, built for this runner's OS/arch) once;
+      # later stages install from it strictly offline and never touch
+      # ISSUE_AGENT_PRIVATE_KEY. Verified locally: a clean venv installs with
+      # PIP_NO_INDEX=1 and runs `python -m issue_agent test --help`.
+      - name: Build offline wheelhouse for credential-less stages
+        if: matrix.issue_number == fromJSON(needs.resolve.outputs.issue_numbers)[0]
+        run: |
+          set -euo pipefail
+          house="$RUNNER_TEMP/wheelhouse"
+          mkdir -p "$house"
+          python -m pip wheel --disable-pip-version-check --no-deps -w "$house" "$GITHUB_WORKSPACE/agent-src"
+          python -m pip wheel --disable-pip-version-check -w "$house" \
+            "pydantic>=2.7,<3" "pyyaml>=6.0,<7" "openai>=1.40,<3" "PyJWT[crypto]>=2.9" "cryptography"
+          cp -r "$GITHUB_WORKSPACE/agent-src/scripts" "$house/scripts"
+          cp "$GITHUB_WORKSPACE/agent-src/policy.yml" "$house/policy.yml"
+          echo "wheelhouse: $(ls "$house"/*.whl | wc -l) wheels"
+
+      - name: Upload wheelhouse
+        if: matrix.issue_number == fromJSON(needs.resolve.outputs.issue_numbers)[0]
+        uses: actions/upload-artifact@v4
+        with:
+          name: issue-agent-wheelhouse
+          path: ${{ runner.temp }}/wheelhouse
+          retention-days: 1
+
+      - name: Upload patch artifact (task id + patch + sha)
         if: steps.agent.outputs.has_patch == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: issue-agent-patch
+          name: issue-agent-patch-${{ matrix.issue_number }}
           path: |
             target.patch
             agent-result.json
           retention-days: 1
 
-  test:
-    needs: agent
-    if: needs.agent.outputs.has_patch == 'true'
+      - name: Upload diagnostics when escalated
+        if: steps.agent.outputs.state == 'ESCALATED'
+        uses: actions/upload-artifact@v4
+        with:
+          name: issue-agent-diagnostics-${{ matrix.issue_number }}
+          path: agent-result.json
+          retention-days: 7
+
+  # ---------------------------------------------------------------------------
+  # Stage B: testing. Executes target repository code in a Docker sandbox.
+  # No model key, no GitHub write token, no Docker socket, no App private key.
+  # ---------------------------------------------------------------------------
+  testing:
+    needs: [resolve, coding]
+    if: needs.coding.outputs.has_patch == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        issue_number: ${{ fromJSON(needs.resolve.outputs.issue_numbers) }}
     steps:
-      - name: Checkout target repository
+      - name: Checkout target repository at the recorded SHA
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.ref }}
+          ref: ${{ needs.resolve.outputs.base_sha }}
           path: target
           persist-credentials: false
 
+      # No GitHub App key, no model key, no write token in this job. The agent
+      # code arrives as an artifact exported by the coding stage.
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Download wheelhouse
+        uses: actions/download-artifact@v4
+        with:
+          name: issue-agent-wheelhouse
+          path: wheelhouse
+
+      - name: Install agent strictly offline from the wheelhouse
+        run: |
+          set -euo pipefail
+          export PIP_NO_INDEX=1
+          python -m pip install --disable-pip-version-check --no-index --find-links "$GITHUB_WORKSPACE/wheelhouse" issue-agent
+          python -c "import issue_agent, pydantic, yaml, openai, jwt; from issue_agent.testing import dispatcher; print('offline agent import ok')"
+
+      - name: Download patch artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: issue-agent-patch-${{ matrix.issue_number }}
+          path: patch-artifact
+
+      - name: Verify patch artifact and run sandboxed tests
+        env:
+          TARGET_PATH: ${{ github.workspace }}/target
+          ISSUE_AGENT_POLICY: ${{ github.workspace }}/wheelhouse/policy.yml
+          OPENROUTER_API_KEY: ""
+          GH_TOKEN: ""
+          GITHUB_TOKEN: ""
+        run: |
+          set -euo pipefail
+          python -m issue_agent.cli test \
+            --repository-dir "$TARGET_PATH" \
+            --config "$TARGET_PATH/.issue-agent.yml" \
+            --patch "$GITHUB_WORKSPACE/patch-artifact/target.patch" \
+            --result "$GITHUB_WORKSPACE/patch-artifact/agent-result.json" \
+            --output "$GITHUB_WORKSPACE/test-result.json"
+
+      - name: Upload test report (also on failure)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: issue-agent-test-result-${{ matrix.issue_number }}
+          path: test-result.json
+          retention-days: 1
+          if-no-files-found: warn
+
+  # ---------------------------------------------------------------------------
+  # Stage D: publish. Short-lived scoped GitHub App write token; never runs
+  # target code; revalidates the patch against the maintainer policy.
+  # ---------------------------------------------------------------------------
+  publish:
+    needs: [resolve, coding, testing]
+    if: needs.coding.outputs.has_patch == 'true' && needs.testing.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions: {}
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        issue_number: ${{ fromJSON(needs.resolve.outputs.issue_numbers) }}
+    steps:
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Download wheelhouse
+        uses: actions/download-artifact@v4
+        with:
+          name: issue-agent-wheelhouse
+          path: wheelhouse
+
+      - name: Install agent strictly offline from the wheelhouse
+        run: |
+          set -euo pipefail
+          export PIP_NO_INDEX=1
+          python -m pip install --disable-pip-version-check --no-index --find-links "$GITHUB_WORKSPACE/wheelhouse" issue-agent
+          python -c "import issue_agent; print('offline agent import ok')"
+
+      - name: Download patch and test report
+        uses: actions/download-artifact@v4
+        with:
+          pattern: issue-agent-{patch,test-result}-${{ matrix.issue_number }}
+          path: artifacts
+          merge-multiple: true
+
+      - name: Checkout target repository (base ref, for revalidation)
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.resolve.outputs.base_ref }}
+          path: target
+          persist-credentials: false
+
+      - name: Create target repository write token
+        id: target-token
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ secrets.ISSUE_AGENT_APP_ID }}
+          private-key: ${{ secrets.ISSUE_AGENT_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+          permission-issues: write
+          permission-pull-requests: write
+
+      - name: Publish draft PR
+        env:
+          GH_TOKEN: ${{ steps.target-token.outputs.token }}
+          REPOSITORY: ${{ needs.resolve.outputs.repository }}
+          ISSUE_NUMBER: ${{ matrix.issue_number }}
+          BASE_REF: ${{ needs.resolve.outputs.base_ref }}
+          BASE_SHA: ${{ needs.resolve.outputs.base_sha }}
+          AGENT_SLUG: ${{ github.event.repository.name }}
+        run: |
+          set -euo pipefail
+          python wheelhouse/scripts/publish_patch.py \
+            --repository "$REPOSITORY" \
+            --issue "$ISSUE_NUMBER" \
+            --base-sha "$BASE_SHA" \
+            --target-ref "$BASE_REF" \
+            --base-ref "$BASE_REF" \
+            --patch artifacts/target.patch \
+            --result artifacts/agent-result.json \
+            --test-result artifacts/test-result.json
+
+  # ---------------------------------------------------------------------------
+  # A maintainer merged an agent draft PR: record RESOLVED on the linked issue.
+  # The script re-verifies merged state, base branch, author, head SHA and the
+  # PR <-> issue link recorded at publish time before touching anything.
+  # ---------------------------------------------------------------------------
+  resolve:
+    # Event-level pre-filter only (Repairment-4). The script re-verifies merged
+    # state, repository, PR author = App, default-branch target, the recorded
+    # PR <-> issue link and the head SHA through the API before touching anything.
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.merged == true &&
+      startsWith(github.event.pull_request.head.ref, 'issue-agent/') &&
+      github.event.pull_request.base.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: read
+    steps:
+      # This job never executes target code and never runs a model; it only
+      # reads the PR/issue via the API and updates the bot state comment. The
+      # App key is used solely to check out the private central script.
       - name: Create central repository read token
         id: central-token
         uses: actions/create-github-app-token@v2
         with:
           app-id: ${{ secrets.ISSUE_AGENT_APP_ID }}
           private-key: ${{ secrets.ISSUE_AGENT_PRIVATE_KEY }}
-          owner: Tudorose
+          owner: ${{ github.repository_owner }}
           repositories: AzhC-Issue-Agent
           permission-contents: read
 
       - name: Checkout private central agent repository
         uses: actions/checkout@v4
         with:
-          repository: Tudorose/AzhC-Issue-Agent
-          ref: 6783c34099264dc4d5d4bea708ca7abb87dbfcca
+          repository: ${{ env.AGENT_REPOSITORY }}
+          ref: ${{ env.AGENT_REF }}
           token: ${{ steps.central-token.outputs.token }}
           path: agent-src
           persist-credentials: false
@@ -195,93 +523,15 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install agent from private central repository
-        run: |
-          set -euo pipefail
-          python -m pip install --disable-pip-version-check "./agent-src"
-
-      - name: Download patch
-        uses: actions/download-artifact@v4
-        with:
-          name: issue-agent-patch
-          path: patch-artifact
-
-      - name: Run sandboxed tests
+      - name: Mark linked issue resolved after verification
         env:
-          TARGET_PATH: ${{ github.workspace }}/target
-        run: |
-          set -euo pipefail
-          python -m issue_agent.cli test \
-            --repository-dir "$TARGET_PATH" \
-            --config "$TARGET_PATH/.issue-agent.yml" \
-            --patch "$GITHUB_WORKSPACE/patch-artifact/target.patch" \
-            --output "$GITHUB_WORKSPACE/test-result.json"
-
-      - name: Upload test result
-        uses: actions/upload-artifact@v4
-        with:
-          name: issue-agent-test-result
-          path: test-result.json
-          retention-days: 1
-
-  publish:
-    needs: [agent, test]
-    if: needs.agent.outputs.has_patch == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-
-    steps:
-      - name: Create central repository read token
-        id: central-token
-        uses: actions/create-github-app-token@v2
-        with:
-          app-id: ${{ secrets.ISSUE_AGENT_APP_ID }}
-          private-key: ${{ secrets.ISSUE_AGENT_PRIVATE_KEY }}
-          owner: Tudorose
-          repositories: AzhC-Issue-Agent
-          permission-contents: read
-
-      - name: Checkout private central agent repository
-        uses: actions/checkout@v4
-        with:
-          repository: Tudorose/AzhC-Issue-Agent
-          ref: 6783c34099264dc4d5d4bea708ca7abb87dbfcca
-          token: ${{ steps.central-token.outputs.token }}
-          path: agent-src
-          persist-credentials: false
-
-      - name: Download patch and test result
-        uses: actions/download-artifact@v4
-        with:
-          pattern: issue-agent-{patch,test-result}
-          path: artifacts
-          merge-multiple: true
-
-      - name: Create target repository write token
-        id: target-token
-        uses: actions/create-github-app-token@v2
-        with:
-          app-id: ${{ secrets.ISSUE_AGENT_APP_ID }}
-          private-key: ${{ secrets.ISSUE_AGENT_PRIVATE_KEY }}
-          owner: Tudorose
-          repositories: HoYoLAB-Proxy-Helper
-          permission-contents: write
-          permission-issues: write
-          permission-pull-requests: write
-
-      - name: Publish draft PR
-        env:
-          GH_TOKEN: ${{ steps.target-token.outputs.token }}
+          GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
-          ISSUE_NUMBER: ${{ github.event.issue.number || inputs.issue_number }}
-          TARGET_REF: ${{ github.ref_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          APP_SLUG: ${{ vars.ISSUE_AGENT_APP_SLUG }}
         run: |
           set -euo pipefail
-          python agent-src/scripts/publish_patch.py \
-            --repository "$REPOSITORY" \
-            --issue "$ISSUE_NUMBER" \
-            --base-sha "$GITHUB_SHA" \
-            --target-ref "$TARGET_REF" \
-            --patch artifacts/target.patch \
-            --result artifacts/agent-result.json \
-            --test-result artifacts/test-result.json
+          python agent-src/scripts/lifecycle.py resolve-issue \
+            --repository "$REPOSITORY" --pr-number "$PR_NUMBER" \
+            --default-branch "$DEFAULT_BRANCH" --expected-app-slug "$APP_SLUG"
