@@ -1,6 +1,6 @@
-name: Issue Agent Test
+name: Issue Agent
 
-# Local test-branch workflow.
+# Local target-repository workflow.
 # - Target repository is public and hosts only this thin workflow.
 # - Central repository is private and is checked out with a read-only App token.
 # - Model runs and GitHub writes use separate short-lived tokens.
@@ -24,7 +24,7 @@ permissions:
   checks: read
 
 concurrency:
-  group: issue-agent-test-${{ github.event.issue.number || inputs.issue_number || github.run_id }}
+  group: issue-agent-${{ github.repository }}-${{ github.event.issue.number || inputs.issue_number || github.run_id }}
   cancel-in-progress: false
 
 jobs:
@@ -48,7 +48,7 @@ jobs:
       state: ${{ steps.agent.outputs.state }}
 
     steps:
-      - name: Checkout target repository (test branch)
+      - name: Checkout target repository
         uses: actions/checkout@v4
         with:
           ref: ${{ github.ref }}
@@ -164,7 +164,7 @@ jobs:
     timeout-minutes: 20
 
     steps:
-      - name: Checkout target repository (test branch)
+      - name: Checkout target repository
         uses: actions/checkout@v4
         with:
           ref: ${{ github.ref }}
