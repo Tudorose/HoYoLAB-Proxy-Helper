@@ -43,7 +43,7 @@ concurrency:
 
 env:
   AGENT_REPOSITORY: ${{ github.repository_owner }}/AzhC-Issue-Agent
-  AGENT_REF: a2476ea59b8eae23b890b01b44c5affacad2af4d
+  AGENT_REF: fcd665f46bff22e013aabec731789a189ebbb8cf
 
 jobs:
   # ---------------------------------------------------------------------------
@@ -488,6 +488,8 @@ jobs:
           ISSUE_NUMBER: ${{ matrix.issue_number }}
           BASE_REF: ${{ needs.prepare.outputs.base_ref }}
           BASE_SHA: ${{ needs.prepare.outputs.base_sha }}
+          # Required App slug: the publisher commits as <slug>[bot].
+          ISSUE_AGENT_APP_SLUG: ${{ vars.ISSUE_AGENT_APP_SLUG }}
         run: |
           set -euo pipefail
           python wheelhouse/scripts/publish_patch.py \
