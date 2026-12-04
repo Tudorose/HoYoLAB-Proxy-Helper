@@ -30,36 +30,30 @@ node --test
 
 使用 Conventional Commits：`feat:` / `fix:` / `docs:` / `chore:` / `refactor:`。
 
-## Triage（问题分诊）**已弃用，转向中央仓库配置**
+## Triage（问题分诊）
 
-<del>
-本仓库启用了自动分诊 Agent，详见 [docs/TRIAGE.md](docs/TRIAGE.md)。**手动分诊（例如 `/triage`）沿用同一套标签体系**：
-每个条目恰好 **一个分类 + 一个状态**。
+分诊由中央仓库的 Issue Agent 统一处理；本仓库不再内置分诊 Agent，也没有 `/triage` 命令。
+标签体系保持兼容，每个条目恰好 **一个分类 + 一个状态**。
 
 **分类**：`bug`（现有行为不符预期）｜`enhancement`（新功能或改进）
-
-**状态**：
 
 | 标签 | 含义 |
 |---|---|
 | `needs-triage` | 需要维护者评估或做设计决策 |
 | `needs-info` | 等待报告人补充信息 |
-| `ready-for-agent` | 需求完整、边界清晰、可独立验证，可交给 AFK Agent |
+| `ready-for-agent` | 需求完整、边界清晰、可独立验证，可交给 Agent |
 | `ready-for-human` | 需要人工实现、外部凭据、架构取舍或真机测试 |
 | `wontfix` | 不处理 |
 
 **辅助标签**：`question`、`duplicate`、`documentation`、`invalid`。
-</del>
 
 ### 规则
 
-1. 任何发到 issue tracker 的 AI 评论，**必须**以下面这行开头：
-   `> *本评论由 AI 在 triage（问题分诊）过程中自动生成。*`
-2. `ready-for-agent` / `ready-for-human` 必须附 **Agent Brief**：行为化描述，**不写文件路径与行号**，包含可独立验证的验收标准与明确的 Out of scope。
-3. **不关闭 issue**。`wontfix` 只给建议，关闭由维护者执行。
-4. 被拒绝的 **enhancement** 写入 `.out-of-scope/<concept>.md`（含决策、理由、历史请求）；**已实现**的功能不要写进去。
-5. 分诊前先查 `.out-of-scope/*.md` 与已有 issue，避免重复。
-6. 不要编造文件路径、函数名、配置项；不确定就写「需维护者确认」。
+1. `ready-for-agent` / `ready-for-human` 必须附 **Agent Brief**：行为化描述，**不写文件路径与行号**，包含可独立验证的验收标准与明确的 Out of scope。
+2. **不关闭 issue**。`wontfix` 只给建议，关闭由维护者执行。
+3. 被拒绝的 **enhancement** 写入 `.out-of-scope/<concept>.md`（含决策、理由、历史请求）；**已实现**的功能不要写进去。
+4. 分诊前先查 `.out-of-scope/*.md` 与已有 issue，避免重复。
+5. 不要编造文件路径、函数名、配置项；不确定就写「需维护者确认」。
 
 ### 领域速查
 

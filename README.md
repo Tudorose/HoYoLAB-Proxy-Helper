@@ -111,11 +111,9 @@ powershell -File scripts/release.ps1 -Version 1.0.1
 
 ## 🤖 问题分诊（Triage）
 
-仓库内置 AI 分诊 Agent：issue / PR 打开或收到评论时自动**分类 + 判定状态 + 打标签 + 写分诊说明**，每天兜底扫描未分诊条目。
+分诊由中央仓库的 Issue Agent 统一处理，本仓库不再内置分诊 Agent，也没有 `/triage` 命令。
+标签体系（`needs-triage` / `needs-info` / `ready-for-agent` / `ready-for-human` / `wontfix`）与分诊规则见 [AGENTS.md](AGENTS.md)。
 
-- 分类：`bug` / `enhancement`；状态：`needs-triage` / `needs-info` / `ready-for-agent` / `ready-for-human` / `wontfix`
-- Agent **只分类不关闭** issue，所有评论都带 AI 免责声明
-- 配置与用法见 [docs/TRIAGE.md](docs/TRIAGE.md)
 ## 📄 License
 
 MIT
