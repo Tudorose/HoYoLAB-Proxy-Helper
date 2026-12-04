@@ -2,6 +2,8 @@
 
 为 [Snap.Hutao.Remastered（胡桃工具箱）](https://github.com/DGP-Studio/Snap.Hutao) 设计的 **HoYoLAB 连接助手**：通过自建 Cloudflare Worker 反向代理 + 本地插件，解决中国大陆直连 HoYoLAB 时被 Cloudflare 拦截（403）的问题。
 
+> **公开版定位**：本仓库仅包含 HoYoLAB / HoYoverse 反向代理，**不包含 GitHub 镜像（/gh/ 前缀）或通用反向代理功能**。
+
 ---
 
 ## ✨ 功能特性
@@ -50,9 +52,6 @@
    - `worker/wrangler.jsonc` 的 `routes` 加入 `{ "pattern": "api.你的域名", "custom_domain": true }`，执行 `wrangler deploy`
    - 或控制台 → Worker → Settings → Domains & Routes → Add → Custom domain
 3. 记下绑定地址，如 `https://api.你的域名`
-
-
-> 另支持 `/gh/<路径>` 前缀模式：`https://api.你的域名/gh/用户名/仓库` 可直接代理 GitHub 任意页面（通用镜像，不含任何私有域名）。
 
 ### 第二步 · 安装插件
 
@@ -122,6 +121,3 @@ powershell -File scripts/release.ps1 -Version 1.0.1
 ## 📄 License
 
 MIT
-
-
-
