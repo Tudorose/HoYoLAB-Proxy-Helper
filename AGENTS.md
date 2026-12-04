@@ -30,10 +30,10 @@ node --test
 
 使用 Conventional Commits：`feat:` / `fix:` / `docs:` / `chore:` / `refactor:`。
 
-## Triage（问题分诊）
+## Triage（问题分诊）**已弃用，转向中央仓库配置**
 
+<del>
 本仓库启用了自动分诊 Agent，详见 [docs/TRIAGE.md](docs/TRIAGE.md)。**手动分诊（例如 `/triage`）沿用同一套标签体系**：
-
 每个条目恰好 **一个分类 + 一个状态**。
 
 **分类**：`bug`（现有行为不符预期）｜`enhancement`（新功能或改进）
@@ -49,6 +49,7 @@ node --test
 | `wontfix` | 不处理 |
 
 **辅助标签**：`question`、`duplicate`、`documentation`、`invalid`。
+</del>
 
 ### 规则
 

@@ -1,5 +1,5 @@
-# Triage AI 问题分诊 Agent
-
+# Triage AI 问题分诊 Agent**已弃用，转向中央仓库配置**
+<del>
 本仓库内置一个自动分诊 Agent：当 issue / PR 打开、有人评论、或每天定时扫描时，它会用 LLM 读取条目内容与仓库上下文，**分类 + 判定状态 + 打标签 + 写分诊评论**。
 
 Agent **只做分类与说明**：不会关闭 issue、不会改代码、不会声称已复现或已测试。
@@ -193,3 +193,4 @@ A：不会。工作流用 `pull_request_target`，只通过 API 读取 PR 元数
 
 **Q：成本？**
 A：每条约 3k~10k input tokens（README + 相关文件 + diff）。`gpt-4o-mini` 下单条成本可忽略；日扫描上限 8 条。
+</del>
