@@ -2,8 +2,6 @@
 
 为 [Snap.Hutao.Remastered（胡桃工具箱）](https://github.com/DGP-Studio/Snap.Hutao) 设计的 **HoYoLAB 连接助手**：通过自建 Cloudflare Worker 反向代理 + 本地插件，解决中国大陆直连 HoYoLAB 时被 Cloudflare 拦截（403）的问题。
 
-> **公开版定位**：本仓库仅包含 HoYoLAB / HoYoverse 反向代理，**不包含 GitHub 镜像（/gh/ 前缀）或通用反向代理功能**。
-
 ---
 
 ## ✨ 功能特性
