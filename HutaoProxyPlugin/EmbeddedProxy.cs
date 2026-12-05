@@ -40,6 +40,10 @@ internal sealed class EmbeddedProxy : IDisposable
         "hk4e-sdk-os.hoyoverse.com",
         "hk4e-sdk-os-us.hoyoverse.com",
         "hk4e-sdk-os-s.hoyoverse.com",
+        // HoYoLAB web front-ends: region-blocked on a direct CN egress, reachable from the Worker.
+        "www.hoyolab.com",
+        "wiki.hoyolab.com",
+        "bbs-api-os-static.hoyolab.com",
     };
 
     // Wall-blocked hosts whose clients retry aggressively (measured 425 CONNECT/min
