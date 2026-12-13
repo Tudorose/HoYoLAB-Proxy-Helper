@@ -72,7 +72,14 @@ Write-Host "==> Creating GitHub Release v$Version"
 $tokenOut = "protocol=https`nhost=github.com`n`n" | & git credential fill
 $token = ($tokenOut | Where-Object { $_ -like 'password=*' }) -replace '^password='
 $headers = @{ Authorization = "Bearer $token"; Accept = 'application/vnd.github+json' }
-$notes = @"
+# Release notes: an optional UTF-8 file release-notes/<version>.md wins. Windows PowerShell 5.1 decodes
+# this script with the system ANSI code page unless the file has a BOM, so non-ASCII text must not live
+# in the script itself - that is how Chinese notes ended up as mojibake on GitHub.
+$notesFile = "release-notes/$Version.md"
+$notes = if (Test-Path $notesFile) {
+  [IO.File]::ReadAllText((Resolve-Path $notesFile).Path, [Text.Encoding]::UTF8)
+} else {
+@"
 ## HoYoLAB Proxy Helper v$Version
 
 See [README](https://github.com/Tudorose/HoYoLAB-Proxy-Helper#readme) for install & config.
@@ -80,6 +87,9 @@ See [README](https://github.com/Tudorose/HoYoLAB-Proxy-Helper#readme) for instal
 ### Install
 Download the .hutao below into %LOCALAPPDATA%\SnapHutaoRemastered\Plugins\ (or run: npx github:Tudorose/HoYoLAB-Proxy-Helper)
 "@
-$rel = Invoke-RestMethod -Uri "https://api.github.com/repos/Tudorose/HoYoLAB-Proxy-Helper/releases" -Method Post -Headers $headers -ContentType 'application/json' -Body (@{ tag_name="v$Version"; name="HoYoLAB Proxy Helper v$Version"; body=$notes; draft=$false; prerelease=$false } | ConvertTo-Json) -TimeoutSec 60
+}
+# Send the JSON as UTF-8 bytes: on 5.1 a string body is encoded with the system ANSI code page.
+$payload = [Text.Encoding]::UTF8.GetBytes((@{ tag_name="v$Version"; name="HoYoLAB Proxy Helper v$Version"; body=$notes; draft=$false; prerelease=$false } | ConvertTo-Json -Depth 5))
+$rel = Invoke-RestMethod -Uri "https://api.github.com/repos/Tudorose/HoYoLAB-Proxy-Helper/releases" -Method Post -Headers $headers -ContentType 'application/json; charset=utf-8' -Body $payload -TimeoutSec 60
 Invoke-RestMethod -Uri "https://uploads.github.com/repos/Tudorose/HoYoLAB-Proxy-Helper/releases/$($rel.id)/assets?name=HoYoLAB-Proxy-Helper-v$Version.hutao" -Method Post -Headers @{ Authorization="Bearer $token"; 'Content-Type'='application/octet-stream' } -InFile $pkg -TimeoutSec 300 | Out-Null
 Write-Host "==> DONE: https://github.com/Tudorose/HoYoLAB-Proxy-Helper/releases/tag/v$Version"
