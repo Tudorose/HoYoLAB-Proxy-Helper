@@ -9,6 +9,10 @@
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
   </PropertyGroup>
 
+  <ItemGroup>
+    <PackageReference Include="BouncyCastle.Cryptography" Version="2.6.2" />
+  </ItemGroup>
+
   <!-- 直接编译插件里的共享源码,避免循环引用 -->
   <ItemGroup>
     <Compile Include="..\HutaoProxyPlugin\EmbeddedProxy.cs" />

@@ -55,7 +55,8 @@ internal static class HelperProcess
 
             Directory.CreateDirectory(stableDir);
             string sourceDir = Path.GetDirectoryName(sourceExe)!;
-            foreach (string file in Directory.GetFiles(sourceDir, HelperName + ".*"))
+            // The helper folder carries its dependencies as well (BouncyCastle.Cryptography.dll).
+            foreach (string file in Directory.GetFiles(sourceDir))
             {
                 if (file.EndsWith(".pdb", StringComparison.OrdinalIgnoreCase)) continue;
                 string name = Path.GetFileName(file);

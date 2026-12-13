@@ -103,7 +103,10 @@ public sealed class HutaoProxyPluginMain : HutaoPlugin
         string dir = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "SnapHutaoRemastered", StoreDirName);
-        ca = CertKit.LoadOrCreateCa(dir);
+        // The CA key is only needed to sign leaves for the in-process SChannel fallback, and that
+        // works with an in-memory key. Persisting it would drop one key file into
+        // %APPDATA%\Microsoft\Crypto\Keys on every Snap Hutao start.
+        ca = CertKit.LoadOrCreateCa(dir, persistKey: false);
         if (!CertKit.IsCaInstalled(ca))
         {
             CertKit.InstallCa(ca); // one-time Windows trust dialog

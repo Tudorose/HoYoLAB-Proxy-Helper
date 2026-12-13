@@ -13,6 +13,7 @@
 | 🧹 自动清理 | 插件禁用/卸载时：停辅助进程、移除自启项、还原系统代理、卸载 CA 证书 |
 | 🌐 网页访问 | `www.hoyolab.com`、`wiki.hoyolab.com` 等同样被地域限制的网页域名一并改写到 Worker，浏览器可直接访问 HoYoLAB 网页 |
 | ⚙️ 设置页 | 插件内可视化配置，无需手动改文件 |
+| 🔐 托管 TLS | 辅助进程用 BouncyCastle 完成 TLS 握手，CA 与站点私钥只存在于内存，不再向 `%APPDATA%\Microsoft\Crypto\Keys` 写入密钥文件 |
 
 ## 🏗 工作原理
 
@@ -85,11 +86,13 @@
 需要 .NET SDK（net11.0）与本机安装的胡桃主程序（引用 `Snap.Hutao.Remastered.dll`）：
 
 ```
-dotnet build HutaoProxyPlugin/HutaoProxyPlugin.csproj
-dotnet build ProxyHelper/ProxyHelper.csproj
+dotnet build HutaoProxyPlugin/HutaoProxyPlugin.csproj -c Release -p:DebugType=None
+dotnet build ProxyHelper/ProxyHelper.csproj -c Release -p:DebugType=None
 ```
 
-构建脚本会把 ProxyHelper 打进 `.hutao` 包（`lib/ProxyHelper/`）。
+`-p:DebugType=None` 避免二进制内嵌 PDB 路径（不含个人目录）。
+`.hutao` 包共 8 个条目：`HutaoProxyPlugin.dll`、`manifest.json`，以及 `lib/ProxyHelper/` 下的
+`ProxyHelper.exe/.dll/.deps.json/.runtimeconfig.json`、`BouncyCastle.Cryptography.dll` 与其 MIT 许可文本。
 
 ## 🛠 维护者：一键发布
 
@@ -103,6 +106,7 @@ powershell -File scripts/release.ps1 -Version 1.0.1
 
 - **禁用后立即启用**：插件框架为 collectible ALC 异步卸载，禁用后约 1~3 分钟内重新启用可能失败，稍候重试即可
 - **启动窗口期**：关闭"加快插件启动速度"时，胡桃启动后最初几秒的 HoYoLAB 请求可能 403，点击重试即可
+- **关闭“加快插件启动速度”时**：代理在胡桃进程内运行，仍使用 Windows 自带 TLS，会向 `%APPDATA%\Microsoft\Crypto\Keys` 写入每个拦截域名的站点密钥；开启（默认）时由常驻辅助进程处理，不再写入
 - **网页访问范围**：仅白名单内的域名经 Worker 转发；网页引用的其他境外域名（如 Google 字体）不在此列，且登录等环节的人机验证可能对数据中心出口更严格
 
 ## 🔒 隐私
@@ -119,3 +123,5 @@ powershell -File scripts/release.ps1 -Version 1.0.1
 ## 📄 License
 
 MIT
+
+`.hutao` 包内附带 [BouncyCastle.Cryptography](https://www.bouncycastle.org/)（MIT），其许可文本随包分发：`lib/ProxyHelper/BouncyCastle.Cryptography.LICENSE.md`。

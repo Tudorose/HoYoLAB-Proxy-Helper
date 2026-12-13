@@ -12,11 +12,21 @@ internal static class CertKit
 
     public static X509Certificate2 LoadOrCreateCa(string dir)
     {
+        return LoadOrCreateCa(dir, persistKey: true);
+    }
+
+    // persistKey=false keeps the private key in memory only (nothing is written to the user profile).
+    // Windows SChannel cannot use such a key for a TLS server, so this is only for TLS stacks that can.
+    public static X509Certificate2 LoadOrCreateCa(string dir, bool persistKey)
+    {
+        X509KeyStorageFlags flags = persistKey
+            ? X509KeyStorageFlags.Exportable | X509KeyStorageFlags.UserKeySet
+            : X509KeyStorageFlags.EphemeralKeySet;
         Directory.CreateDirectory(dir);
         string pfx = Path.Combine(dir, "ca.pfx");
         if (File.Exists(pfx))
         {
-            return new X509Certificate2(pfx, CaPassword, X509KeyStorageFlags.Exportable | X509KeyStorageFlags.UserKeySet);
+            return new X509Certificate2(pfx, CaPassword, flags);
         }
 
         using RSA rsa = RSA.Create(2048);
@@ -27,7 +37,7 @@ internal static class CertKit
         X509Certificate2 ca = req.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddYears(10));
         File.WriteAllBytes(pfx, ca.Export(X509ContentType.Pfx, CaPassword));
         // Reload from disk so we own a stable, non-ephemeral instance (do NOT dispose this one).
-        return new X509Certificate2(pfx, CaPassword, X509KeyStorageFlags.Exportable | X509KeyStorageFlags.UserKeySet);
+        return new X509Certificate2(pfx, CaPassword, flags);
     }
 
     private static readonly object LeafLock = new();
@@ -44,10 +54,7 @@ internal static class CertKit
         }
 
         using RSA rsa = RSA.Create(2048);
-        var req = new CertificateRequest($"CN={host}", rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
-        req.CertificateExtensions.Add(new X509BasicConstraintsExtension(false, false, 0, true));
-        req.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature, true));
-        req.CertificateExtensions.Add(BuildDnsSanExtension(host));
+        var req = CreateLeafRequest(host, rsa);
         byte[] serial = RandomNumberGenerator.GetBytes(16);
         serial[0] &= 0x7F;
         using X509Certificate2 signed = req.Create(ca, DateTimeOffset.UtcNow.AddMinutes(-5), DateTimeOffset.UtcNow.AddDays(30), serial);
@@ -60,6 +67,26 @@ internal static class CertKit
             LeafCache[host] = leaf;
         }
         return leaf;
+    }
+
+    // Returns the leaf certificate (DER, public part only) and its private key without touching the user profile.
+    public static (byte[] Certificate, RSA PrivateKey) CreateLeaf(X509Certificate2 ca, string host)
+    {
+        RSA rsa = RSA.Create(2048);
+        var req = CreateLeafRequest(host, rsa);
+        byte[] serial = RandomNumberGenerator.GetBytes(16);
+        serial[0] &= 0x7F;
+        using X509Certificate2 leaf = req.Create(ca, DateTimeOffset.UtcNow.AddMinutes(-5), DateTimeOffset.UtcNow.AddDays(30), serial);
+        return (leaf.Export(X509ContentType.Cert), rsa);
+    }
+
+    private static CertificateRequest CreateLeafRequest(string host, RSA rsa)
+    {
+        var req = new CertificateRequest($"CN={host}", rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        req.CertificateExtensions.Add(new X509BasicConstraintsExtension(false, false, 0, true));
+        req.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature, true));
+        req.CertificateExtensions.Add(BuildDnsSanExtension(host));
+        return req;
     }
 
     private static X509Extension BuildDnsSanExtension(string host)

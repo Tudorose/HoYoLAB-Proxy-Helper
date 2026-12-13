@@ -108,14 +108,18 @@ internal sealed class EmbeddedProxy : IDisposable
     private readonly string token;
     private readonly string upstreamHost;
     private readonly HttpClient upstream;
+    // Performs the server-side TLS handshake on a client stream for the given host.
+    private readonly Func<Stream, string, CancellationToken, Task<Stream>> tlsServer;
     private TcpListener? listener;
     private CancellationTokenSource? cts;
     private Task? acceptLoop;
 
     public int Port { get; }
 
-    public EmbeddedProxy(X509Certificate2 ca, int port, string token, string upstreamHost)
+    public EmbeddedProxy(X509Certificate2 ca, int port, string token, string upstreamHost,
+        Func<Stream, string, CancellationToken, Task<Stream>>? tlsServer = null)
     {
+        this.tlsServer = tlsServer ?? AcceptTlsAsync;
         this.ca = ca;
         this.token = token;
         this.upstreamHost = upstreamHost;
@@ -209,14 +213,8 @@ internal sealed class EmbeddedProxy : IDisposable
             await raw.WriteAsync(Encoding.ASCII.GetBytes("HTTP/1.1 200 Connection established\r\n\r\n"), ct);
             await raw.FlushAsync(ct);
 
-            await using SslStream clientTls = new(raw, false);
-            X509Certificate2 leaf = CertKit.GetLeaf(ca, connectHost);
             Logger.Write($"TLS server handshake start for {connectHost}");
-            await clientTls.AuthenticateAsServerAsync(new SslServerAuthenticationOptions
-            {
-                ServerCertificate = leaf,
-                EnabledSslProtocols = System.Security.Authentication.SslProtocols.Tls12 | System.Security.Authentication.SslProtocols.Tls13,
-            }, ct);
+            await using Stream clientTls = await tlsServer(raw, connectHost, ct);
             Logger.Write($"TLS server handshake OK for {connectHost}");
 
             await ServeHttpAsync(clientTls, connectHost, ct);
@@ -228,6 +226,27 @@ internal sealed class EmbeddedProxy : IDisposable
         catch (Exception ex)
         {
             Logger.Write($"proxy error for {connectHost}: {ex}");
+        }
+    }
+
+    // Default handshake: Windows SChannel. It refuses in-memory private keys, so CertKit persists the
+    // leaf key in the user profile. The helper replaces this with ManagedTls to avoid that.
+    private async Task<Stream> AcceptTlsAsync(Stream raw, string host, CancellationToken ct)
+    {
+        var tls = new SslStream(raw, false);
+        try
+        {
+            await tls.AuthenticateAsServerAsync(new SslServerAuthenticationOptions
+            {
+                ServerCertificate = CertKit.GetLeaf(ca, host),
+                EnabledSslProtocols = System.Security.Authentication.SslProtocols.Tls12 | System.Security.Authentication.SslProtocols.Tls13,
+            }, ct);
+            return tls;
+        }
+        catch
+        {
+            await tls.DisposeAsync();
+            throw;
         }
     }
 
@@ -352,7 +371,7 @@ internal sealed class EmbeddedProxy : IDisposable
         return TargetHosts.Contains(host);
     }
 
-    private async Task ServeHttpAsync(SslStream clientTls, string originalHost, CancellationToken ct)
+    private async Task ServeHttpAsync(Stream clientTls, string originalHost, CancellationToken ct)
     {
         while (!ct.IsCancellationRequested)
         {
@@ -401,7 +420,7 @@ internal sealed class EmbeddedProxy : IDisposable
         }
     }
 
-    private async Task<HttpRequestMessage?> ReadClientRequestAsync(SslStream tls, string originalHost, CancellationToken ct)
+    private async Task<HttpRequestMessage?> ReadClientRequestAsync(Stream tls, string originalHost, CancellationToken ct)
     {
         byte[] leftover;
         string head;
@@ -509,7 +528,7 @@ internal sealed class EmbeddedProxy : IDisposable
         Logger.Write($"applied content headers: {string.Join(", ", contentHeaders.Select(h => h.Key))}");
     }
 
-    private static async Task<(string Head, byte[] Leftover)> ReadHeadAsync(SslStream tls, CancellationToken ct)
+    private static async Task<(string Head, byte[] Leftover)> ReadHeadAsync(Stream tls, CancellationToken ct)
     {
         var buffer = new List<byte>();
         byte[] buf = new byte[4096];
@@ -544,7 +563,7 @@ internal sealed class EmbeddedProxy : IDisposable
         return -1;
     }
 
-    private static async Task<byte[]> ReadBodyAsync(SslStream tls, byte[] leftover, long contentLength, CancellationToken ct)
+    private static async Task<byte[]> ReadBodyAsync(Stream tls, byte[] leftover, long contentLength, CancellationToken ct)
     {
         Logger.Write($"ReadBodyAsync contentLength={contentLength} leftover={leftover.Length}");
         byte[] body = new byte[contentLength];
@@ -573,7 +592,7 @@ internal sealed class EmbeddedProxy : IDisposable
         }
     }
 
-    private static async Task<byte[]> ReadChunkedBodyAsync(SslStream tls, byte[] leftover, CancellationToken ct)
+    private static async Task<byte[]> ReadChunkedBodyAsync(Stream tls, byte[] leftover, CancellationToken ct)
     {
         await using Stream bodyStream = new PushbackStream(leftover, tls);
         using var ms = new MemoryStream();
@@ -610,7 +629,7 @@ internal sealed class EmbeddedProxy : IDisposable
         return sb.ToString();
     }
 
-    private static async Task WriteResponseAsync(SslStream tls, HttpResponseMessage resp, CancellationToken ct)
+    private static async Task WriteResponseAsync(Stream tls, HttpResponseMessage resp, CancellationToken ct)
     {
         var head = new StringBuilder();
         head.Append("HTTP/1.1 ").Append((int)resp.StatusCode).Append(' ').Append(resp.ReasonPhrase).Append("\r\n");

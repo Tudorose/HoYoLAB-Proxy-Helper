@@ -71,7 +71,7 @@ public static class ProxyHelperMain
         }
         Logger.Write("step: mutex acquired");
 
-        X509Certificate2 ca = LoadCaWaitingForUserKeys(caDir);
+        X509Certificate2 ca = CertKit.LoadOrCreateCa(caDir, persistKey: false);
 
         X509Certificate2 caPublicOnly = new X509Certificate2(ca.Export(X509ContentType.Cert)); // no private key
         var storeLocation = machineScope ? StoreLocation.LocalMachine : StoreLocation.CurrentUser;
@@ -90,7 +90,7 @@ public static class ProxyHelperMain
                 // 凭据管理器是令牌权威源（插件设置页保存即写入）; args.json/命令行值作回退。
         string effectiveToken = CredentialStore.Get() ?? proxyToken;
         Logger.Write($"helper token source: {(CredentialStore.Get() != null ? "credential-manager" : "args")}");
-        proxy = new EmbeddedProxy(ca, port, effectiveToken, upstreamHost);
+        proxy = new EmbeddedProxy(ca, port, effectiveToken, upstreamHost, ManagedTls.CreateServer(ca));
             Logger.Write("step: proxy constructing");
                 proxy.Start();
                 break;
@@ -206,27 +206,6 @@ public static class ProxyHelperMain
         Logger.Write("FATAL: " + ex.ToString());
         return 99;
     }
-    }
-
-    // 导入 CA 需要把私钥写入用户配置文件的密钥存储。开机早期(例如用户登录前由计划任务启动)
-    // 该存储可能还不可用, 导入会抛 CryptographicException。此时不应退出:
-    // helper 一旦退出, 代理就一直不可用, 直到有其它进程重新拉起它。
-    // 最长等待 10 分钟并重试; 等待期间本实例一直持有互斥锁, 其它实例照旧视为“已在运行”而退出。
-    private static X509Certificate2 LoadCaWaitingForUserKeys(string caDir)
-    {
-        var wait = Stopwatch.StartNew();
-        for (int attempt = 1; ; attempt++)
-        {
-            try
-            {
-                return CertKit.LoadOrCreateCa(caDir);
-            }
-            catch (System.Security.Cryptography.CryptographicException) when (wait.Elapsed < TimeSpan.FromMinutes(10))
-            {
-                Logger.Write($"CA import attempt {attempt} failed; user key store not ready, retrying in 2s");
-                Thread.Sleep(2000);
-            }
-        }
     }
 
     private static void StartMachineReassertLoop()

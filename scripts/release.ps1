@@ -21,16 +21,36 @@ $json.version.minor = [int]($Version.Split('.')[1])
 $json.version.patch = [int]($Version.Split('.')[2])
 ($json | ConvertTo-Json -Depth 5) | Set-Content $manifest -Encoding UTF8
 
+# Release builds must not embed PDB paths (they leak local directory names).
+$buildArgs = @('-c', 'Release', '-p:DebugType=None', '-v', 'q')
+
 Write-Host "==> Building ProxyHelper"
-dotnet build ProxyHelper/ProxyHelper.csproj -v q | Out-Null
+dotnet build ProxyHelper/ProxyHelper.csproj @buildArgs | Out-Null
 if ($LASTEXITCODE -ne 0) { throw "ProxyHelper build failed" }
-Copy-Item ProxyHelper/bin/Debug/ProxyHelper.* HutaoProxyPlugin/lib/ProxyHelper/ -Force -Exclude *.pdb
+
+# The plugin package embeds everything under HutaoProxyPlugin/lib/, so the whole helper output has
+# to be staged there - not only ProxyHelper.*, or its dependencies (BouncyCastle.Cryptography.dll)
+# would be missing at run time.
+$libDir = "HutaoProxyPlugin/lib/ProxyHelper"
+Remove-Item "$libDir/*" -Force -ErrorAction SilentlyContinue
+New-Item -ItemType Directory -Path $libDir -Force | Out-Null
+Get-ChildItem "ProxyHelper/bin/Release" -File | Where-Object { $_.Extension -ne '.pdb' } | ForEach-Object {
+  Copy-Item $_.FullName (Join-Path $libDir $_.Name) -Force
+}
+# MIT requires the BouncyCastle notice to travel with the binary.
+$licenseSrc = Join-Path $env:USERPROFILE '.nuget\packages\bouncycastle.cryptography\2.6.2\LICENSE.md'
+if (Test-Path $licenseSrc) {
+  Copy-Item $licenseSrc (Join-Path $libDir 'BouncyCastle.Cryptography.LICENSE.md') -Force
+} elseif (-not (Test-Path (Join-Path $libDir 'BouncyCastle.Cryptography.LICENSE.md'))) {
+  throw "BouncyCastle license not found; add it to the package manually"
+}
 
 Write-Host "==> Building plugin package"
-dotnet build HutaoProxyPlugin/HutaoProxyPlugin.csproj -v q | Out-Null
+dotnet build HutaoProxyPlugin/HutaoProxyPlugin.csproj @buildArgs | Out-Null
 if ($LASTEXITCODE -ne 0) { throw "plugin build failed" }
-$pkg = "HutaoProxyPlugin/bin/Debug/HutaoProxyPlugin.hutao"
+$pkg = "HutaoProxyPlugin/bin/Release/HutaoProxyPlugin.hutao"
 if (-not (Test-Path $pkg)) { throw "package not produced" }
+Write-Host "==> Packed $pkg ($((Get-Item $pkg).Length) bytes)"
 
 # privacy scan: patterns come from $env:RELEASE_PRIVACY_PATTERNS (comma-separated), e.g. "mydomain.com,mytoken123"
 $bytes = [IO.File]::ReadAllBytes($pkg)
