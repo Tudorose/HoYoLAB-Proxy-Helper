@@ -371,6 +371,83 @@ internal sealed class EmbeddedProxy : IDisposable
         return TargetHosts.Contains(host);
     }
 
+    // A DNS or connect failure happens before anything is written to the upstream socket, so the
+    // request can safely be sent again; a failure after the request was written could duplicate a
+    // POST and must not be retried.
+    private static bool IsSafeToRetry(Exception ex)
+    {
+        for (Exception? e = ex; e != null; e = e.InnerException)
+        {
+            if (e is SocketException se)
+            {
+                return se.SocketErrorCode is SocketError.HostNotFound
+                    or SocketError.TryAgain
+                    or SocketError.NoData
+                    or SocketError.ConnectionRefused
+                    or SocketError.TimedOut
+                    or SocketError.NetworkUnreachable
+                    or SocketError.HostUnreachable;
+            }
+        }
+
+        return false;
+    }
+
+    // One transient DNS/connect blip used to surface as an immediate 502; retry twice with a short
+    // backoff so a brief outage does not reach the client.
+    private async Task<HttpResponseMessage> SendUpstreamAsync(HttpRequestMessage request, CancellationToken ct)
+    {
+        const int maxAttempts = 3;
+        int[] delaysMs = { 0, 700, 2000 };
+
+        // HttpClient refuses to send the same HttpRequestMessage twice, so the body is buffered
+        // once and a fresh request is built for every attempt.
+        byte[]? body = request.Content is null ? null : await request.Content.ReadAsByteArrayAsync(ct);
+        List<KeyValuePair<string, IEnumerable<string>>>? contentHeaders = request.Content?.Headers.ToList();
+
+        for (int attempt = 1; ; attempt++)
+        {
+            HttpRequestMessage attemptRequest = CloneRequest(request, body, contentHeaders);
+            try
+            {
+                HttpResponseMessage response = await upstream.SendAsync(attemptRequest, HttpCompletionOption.ResponseHeadersRead, ct);
+                attemptRequest.Dispose();
+                return response;
+            }
+            catch (Exception ex) when (attempt < maxAttempts && IsSafeToRetry(ex))
+            {
+                attemptRequest.Dispose();
+                Logger.Write($"upstream retry {attempt}/{maxAttempts - 1} after {ex.GetType().Name}: {ex.Message}");
+                await Task.Delay(delaysMs[attempt], ct);
+            }
+        }
+    }
+
+    private static HttpRequestMessage CloneRequest(
+        HttpRequestMessage source,
+        byte[]? body,
+        List<KeyValuePair<string, IEnumerable<string>>>? contentHeaders)
+    {
+        var clone = new HttpRequestMessage(source.Method, source.RequestUri);
+        foreach (KeyValuePair<string, IEnumerable<string>> header in source.Headers)
+        {
+            clone.Headers.TryAddWithoutValidation(header.Key, header.Value);
+        }
+
+        if (body != null)
+        {
+            clone.Content = new ByteArrayContent(body);
+            if (contentHeaders != null)
+            {
+                foreach (KeyValuePair<string, IEnumerable<string>> header in contentHeaders)
+                {
+                    clone.Content.Headers.TryAddWithoutValidation(header.Key, header.Value);
+                }
+            }
+        }
+
+        return clone;
+    }
     private async Task ServeHttpAsync(Stream clientTls, string originalHost, CancellationToken ct)
     {
         while (!ct.IsCancellationRequested)
@@ -393,7 +470,7 @@ internal sealed class EmbeddedProxy : IDisposable
             HttpResponseMessage resp;
             try
             {
-                resp = await upstream.SendAsync(upstreamRequest, HttpCompletionOption.ResponseHeadersRead, ct);
+                resp = await SendUpstreamAsync(upstreamRequest, ct);
             }
             catch (Exception ex)
             {
