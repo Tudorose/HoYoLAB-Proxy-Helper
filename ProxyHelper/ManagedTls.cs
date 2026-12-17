@@ -81,13 +81,15 @@ internal static class ManagedTls
 
     private static Leaf CreateLeaf(X509Certificate2 ca, string host)
     {
-        (byte[] certificate, RSA privateKey) = CertKit.CreateLeaf(ca, host);
+        (byte[] leafCert, byte[] caCert, RSA privateKey) = CertKit.CreateLeaf(ca, host);
         RSAParameters p = privateKey.ExportParameters(true);
         var key = new RsaPrivateCrtKeyParameters(
             new BigInteger(1, p.Modulus), new BigInteger(1, p.Exponent), new BigInteger(1, p.D),
             new BigInteger(1, p.P), new BigInteger(1, p.Q), new BigInteger(1, p.DP),
             new BigInteger(1, p.DQ), new BigInteger(1, p.InverseQ));
-        return new Leaf(BcCrypto.CreateCertificate(certificate), key, privateKey);
+        var leafCertificate = BcCrypto.CreateCertificate(leafCert);
+        var caCertificate = BcCrypto.CreateCertificate(caCert);
+        return new Leaf(leafCertificate, caCertificate, key, privateKey);
     }
 
     private static string Describe(Exception ex)
@@ -172,9 +174,16 @@ internal static class ManagedTls
 
         private static bool IsPeerClosed(Exception ex)
         {
+            // Only BouncyCastle's TlsException reports a peer that closes the connection
+            // without a close_notify alert. Matching by type avoids swallowing unrelated
+            // errors whose message merely mentions "close_notify".
             for (Exception? e = ex; e != null; e = e.InnerException)
             {
-                if (e.Message.Contains("close_notify", StringComparison.OrdinalIgnoreCase)) { return true; }
+                if (e is Org.BouncyCastle.Tls.TlsException &&
+                    e.Message.Contains("close_notify", StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
             }
 
             return false;
@@ -190,7 +199,8 @@ internal static class ManagedTls
         private static readonly SignatureAndHashAlgorithm Scheme =
             SignatureAndHashAlgorithm.GetInstance(Org.BouncyCastle.Tls.HashAlgorithm.sha256, Org.BouncyCastle.Tls.SignatureAlgorithm.rsa);
 
-        private readonly Certificate chain = new(new[] { leaf.Certificate });
+        // TLS 1.2 classic Certificate list: leaf + CA as a full chain.
+        private readonly Certificate chain = new(new[] { leaf.Certificate, leaf.CaCertificate });
 
         public Certificate Certificate => chain;
 
@@ -224,7 +234,7 @@ internal static class ManagedTls
         }
     }
 
-    private sealed record Leaf(TlsCertificate Certificate, AsymmetricKeyParameter PrivateKey, RSA DotNetKey);
+    private sealed record Leaf(TlsCertificate Certificate, TlsCertificate CaCertificate, AsymmetricKeyParameter PrivateKey, RSA DotNetKey);
 
     private sealed class LeafServer(Leaf leaf) : AbstractTlsServer(BcCrypto)
     {
@@ -236,8 +246,14 @@ internal static class ManagedTls
         {
             if (!m_context.ServerVersion.IsEqualOrEarlierVersionOf(ProtocolVersion.TLSv12))
             {
+                // TLS 1.3: send leaf + CA as a full chain so clients with their own trust
+                // stores can build the chain without consulting the Windows store.
                 var chain = new Certificate(Array.Empty<byte>(),
-                    new CertificateEntry[] { new CertificateEntry(leaf.Certificate, null) });
+                    new CertificateEntry[]
+                    {
+                        new CertificateEntry(leaf.Certificate, null),
+                        new CertificateEntry(leaf.CaCertificate, null),
+                    });
                 return new BcDefaultTlsCredentialedSigner(
                     new TlsCryptoParameters(m_context), BcCrypto, leaf.PrivateKey, chain, SignatureAndHashAlgorithm.rsa_pss_rsae_sha256);
             }

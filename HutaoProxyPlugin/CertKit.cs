@@ -159,9 +159,11 @@ internal static class CertKit
     private static readonly object LeafLock = new();
     private static readonly Dictionary<string, X509Certificate2> LeafCache = new(StringComparer.OrdinalIgnoreCase);
 
-    // SChannel fallback path only (the helper uses ManagedTls instead). The leaf private key is
-    // loaded in memory with EphemeralKeySet; note that Windows SChannel may still persist a key
-    // container on first use of an ephemeral key - that residual behavior is pre-existing.
+    // SChannel fallback path only (the helper uses ManagedTls instead). Windows SChannel
+    // cannot use ephemeral (in-memory) keys - it requires a persisted key, so this writes one
+    // leaf key container per host. That is a known residual of the in-process fallback path
+    // (used only when the helper is not running); the helper's primary ManagedTls path keeps
+    // every key in memory and writes nothing.
     public static X509Certificate2 GetLeaf(X509Certificate2 ca, string host)
     {
         lock (LeafLock)
@@ -179,7 +181,7 @@ internal static class CertKit
         using X509Certificate2 signed = req.Create(ca, DateTimeOffset.UtcNow.AddMinutes(-5), DateTimeOffset.UtcNow.AddDays(30), serial);
         using X509Certificate2 withKey = signed.CopyWithPrivateKey(rsa);
         byte[] pfx = withKey.Export(X509ContentType.Pfx, "hutao-proxy-leaf");
-        X509Certificate2 leaf = new(pfx, "hutao-proxy-leaf", X509KeyStorageFlags.EphemeralKeySet);
+        X509Certificate2 leaf = new(pfx, "hutao-proxy-leaf", X509KeyStorageFlags.UserKeySet);
 
         lock (LeafLock)
         {
@@ -188,16 +190,18 @@ internal static class CertKit
         return leaf;
     }
 
-    // Returns the leaf certificate (DER, public part only) and its private key without touching the
-    // user profile. Used by ManagedTls (the helper's TLS server).
-    public static (byte[] Certificate, RSA PrivateKey) CreateLeaf(X509Certificate2 ca, string host)
+    // Returns (leaf DER, CA DER, private key) without touching the user profile.
+    // The CA DER lets the TLS server send a full chain so clients with their own trust
+    // stores (Go/Node/mobile) can build the chain without consulting the Windows store.
+    // Used by ManagedTls (the helper's TLS server).
+    public static (byte[] LeafCertificate, byte[] CaCertificate, RSA PrivateKey) CreateLeaf(X509Certificate2 ca, string host)
     {
         RSA rsa = RSA.Create(2048);
         var req = CreateLeafRequest(host, rsa);
         byte[] serial = RandomNumberGenerator.GetBytes(16);
         serial[0] &= 0x7F;
         using X509Certificate2 leaf = req.Create(ca, DateTimeOffset.UtcNow.AddMinutes(-5), DateTimeOffset.UtcNow.AddDays(30), serial);
-        return (leaf.Export(X509ContentType.Cert), rsa);
+        return (leaf.Export(X509ContentType.Cert), ca.Export(X509ContentType.Cert), rsa);
     }
 
     private static CertificateRequest CreateLeafRequest(string host, RSA rsa)
@@ -205,6 +209,8 @@ internal static class CertKit
         var req = new CertificateRequest($"CN={host}", rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
         req.CertificateExtensions.Add(new X509BasicConstraintsExtension(false, false, 0, true));
         req.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature, true));
+        req.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension(
+            new OidCollection { new Oid("1.3.6.1.5.5.7.3.1") }, true)); // serverAuth EKU
         req.CertificateExtensions.Add(BuildDnsSanExtension(host));
         return req;
     }

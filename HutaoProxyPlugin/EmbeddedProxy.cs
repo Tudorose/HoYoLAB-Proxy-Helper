@@ -234,13 +234,17 @@ internal sealed class EmbeddedProxy : IDisposable
     private async Task<Stream> AcceptTlsAsync(Stream raw, string host, CancellationToken ct)
     {
         var tls = new SslStream(raw, false);
+        // Bound the handshake like ManagedTls does (60s): a stalled client that never
+        // finishes the TLS handshake would otherwise pin a thread-pool thread forever.
+        using var hsCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        hsCts.CancelAfter(TimeSpan.FromSeconds(60));
         try
         {
             await tls.AuthenticateAsServerAsync(new SslServerAuthenticationOptions
             {
                 ServerCertificate = CertKit.GetLeaf(ca, host),
                 EnabledSslProtocols = System.Security.Authentication.SslProtocols.Tls12 | System.Security.Authentication.SslProtocols.Tls13,
-            }, ct);
+            }, hsCts.Token);
             return tls;
         }
         catch
