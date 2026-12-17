@@ -202,7 +202,7 @@ internal sealed class EmbeddedProxy : IDisposable
                 }
 
                 // Blind relay to the requested host:443
-                Logger.Write($"blind relay {connectHost}");
+                Logger.WriteVerbose($"blind relay {connectHost}");
                 await raw.WriteAsync(Encoding.ASCII.GetBytes("HTTP/1.1 200 Connection established\r\n\r\n"), ct);
                 await raw.FlushAsync(ct);
                 await RelayAsync(raw, connectHost, 443, ct);
@@ -213,9 +213,9 @@ internal sealed class EmbeddedProxy : IDisposable
             await raw.WriteAsync(Encoding.ASCII.GetBytes("HTTP/1.1 200 Connection established\r\n\r\n"), ct);
             await raw.FlushAsync(ct);
 
-            Logger.Write($"TLS server handshake start for {connectHost}");
+            Logger.WriteVerbose($"TLS server handshake start for {connectHost}");
             await using Stream clientTls = await tlsServer(raw, connectHost, ct);
-            Logger.Write($"TLS server handshake OK for {connectHost}");
+            Logger.WriteVerbose($"TLS server handshake OK for {connectHost}");
 
             await ServeHttpAsync(clientTls, connectHost, ct);
         }
@@ -507,8 +507,8 @@ internal sealed class EmbeddedProxy : IDisposable
             return null;
         }
 
-        Logger.Write($"ReadClientRequest head len={head.Length} leftover={leftover.Length}");
-        Logger.Write($"HEAD from {originalHost}: {head.Replace("\r\n", " | ")}");
+        Logger.WriteVerbose($"ReadClientRequest head len={head.Length} leftover={leftover.Length}");
+        Logger.WriteVerbose($"HEAD from {originalHost}: {head.Replace("\r\n", " | ")}");
 
         string[] lines = head.Replace("\r\n", "\n").Split('\n');
         string[] first = lines[0].Split(' ');
@@ -602,7 +602,7 @@ internal sealed class EmbeddedProxy : IDisposable
             request.Content.Headers.TryAddWithoutValidation(header.Key, header.Value);
         }
 
-        Logger.Write($"applied content headers: {string.Join(", ", contentHeaders.Select(h => h.Key))}");
+        Logger.WriteVerbose($"applied content headers: {string.Join(", ", contentHeaders.Select(h => h.Key))}");
     }
 
     private static async Task<(string Head, byte[] Leftover)> ReadHeadAsync(Stream tls, CancellationToken ct)
@@ -612,9 +612,9 @@ internal sealed class EmbeddedProxy : IDisposable
         while (true)
         {
             int n = await tls.ReadAsync(buf, ct);
-            if (n == 0) { Logger.Write($"HEAD read: stream closed, buffered {buffer.Count}"); break; }
+            if (n == 0) { Logger.WriteVerbose($"HEAD read: stream closed, buffered {buffer.Count}"); break; }
             for (int i = 0; i < n; i++) buffer.Add(buf[i]);
-            Logger.Write($"HEAD read {n} bytes, total {buffer.Count}, headEndFound={IndexOfHeadEnd(buffer) >= 0}");
+            Logger.WriteVerbose($"HEAD read {n} bytes, total {buffer.Count}, headEndFound={IndexOfHeadEnd(buffer) >= 0}");
             int idx = IndexOfHeadEnd(buffer);
             if (idx >= 0)
             {
@@ -642,7 +642,7 @@ internal sealed class EmbeddedProxy : IDisposable
 
     private static async Task<byte[]> ReadBodyAsync(Stream tls, byte[] leftover, long contentLength, CancellationToken ct)
     {
-        Logger.Write($"ReadBodyAsync contentLength={contentLength} leftover={leftover.Length}");
+        Logger.WriteVerbose($"ReadBodyAsync contentLength={contentLength} leftover={leftover.Length}");
         byte[] body = new byte[contentLength];
         int fromLeftover = (int)Math.Min(leftover.Length, contentLength);
         Array.Copy(leftover, body, fromLeftover);
