@@ -93,7 +93,10 @@ public sealed class HutaoProxyPluginMain : HutaoPlugin
 
         if (ca != null)
         {
-            CertKit.UninstallCa(ca);
+            string dir = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "SnapHutaoRemastered", StoreDirName);
+            CertKit.UninstallCa(ca, dir);
         }
     }
 
@@ -103,10 +106,9 @@ public sealed class HutaoProxyPluginMain : HutaoPlugin
         string dir = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "SnapHutaoRemastered", StoreDirName);
-        // The CA key is only needed to sign leaves for the in-process SChannel fallback, and that
-        // works with an in-memory key. Persisting it would drop one key file into
-        // %APPDATA%\Microsoft\Crypto\Keys on every Snap Hutao start.
-        ca = CertKit.LoadOrCreateCa(dir, persistKey: false);
+        // The CA PFX password is random and kept in the Credential Manager; the key is loaded
+        // memory-only (EphemeralKeySet), so no user key-store files are written.
+        ca = CertKit.LoadOrCreateCa(dir);
         if (!CertKit.IsCaInstalled(ca))
         {
             CertKit.InstallCa(ca); // one-time Windows trust dialog

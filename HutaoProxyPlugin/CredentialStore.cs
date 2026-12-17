@@ -9,6 +9,7 @@ namespace HutaoProxyPlugin;
 internal static class CredentialStore
 {
     private const string TargetName = "HutaoProxyPlugin.ProxyToken";
+    private const string CaPasswordTargetName = "HutaoProxyPlugin.CaKeyPassword";
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     private struct CREDENTIAL
@@ -38,6 +39,52 @@ internal static class CredentialStore
 
     [DllImport("advapi32.dll", EntryPoint = "CredFree", SetLastError = true)]
     private static extern void CredFree(IntPtr cred);
+
+    // The CA private-key PFX password is random per install and stored here so it is never
+    // hardcoded in the binary and never written to disk in cleartext.
+    public static string? GetCaPassword()
+    {
+        if (!CredRead(CaPasswordTargetName, 1, 0, out IntPtr p)) return null;
+        try
+        {
+            var cred = (CREDENTIAL)Marshal.PtrToStructure(p, typeof(CREDENTIAL))!;
+            if (cred.CredentialBlobSize <= 0) return null;
+            byte[] blob = new byte[cred.CredentialBlobSize];
+            Marshal.Copy(cred.CredentialBlob, blob, 0, blob.Length);
+            return Encoding.Unicode.GetString(blob).TrimEnd('\0');
+        }
+        finally { CredFree(p); }
+    }
+
+    public static void SetCaPassword(string password)
+    {
+        byte[] blob = Encoding.Unicode.GetBytes(password ?? "");
+        IntPtr blobPtr = Marshal.AllocHGlobal(blob.Length);
+        try
+        {
+            Marshal.Copy(blob, 0, blobPtr, blob.Length);
+            var c = new CREDENTIAL
+            {
+                Type = 1,
+                TargetName = CaPasswordTargetName,
+                Comment = "HoYoLAB Proxy Helper - CA key PFX password",
+                CredentialBlobSize = blob.Length,
+                CredentialBlob = blobPtr,
+                Persist = 2, // local machine, survives reboots
+                UserName = "HutaoProxyPlugin",
+            };
+            if (!CredWrite(ref c, 0))
+            {
+                Logger.Write($"CredWrite (CA password) failed: {Marshal.GetLastWin32Error()}");
+            }
+        }
+        finally { Marshal.FreeHGlobal(blobPtr); }
+    }
+
+    public static void DeleteCaPassword()
+    {
+        CredDelete(CaPasswordTargetName, 1, 0);
+    }
 
     // Returns the credential-manager token, or null when absent.
     public static string? Get()

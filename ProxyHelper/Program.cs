@@ -71,10 +71,14 @@ public static class ProxyHelperMain
         }
         Logger.Write("step: mutex acquired");
 
-        X509Certificate2 ca = CertKit.LoadOrCreateCa(caDir, persistKey: false);
-
-        X509Certificate2 caPublicOnly = new X509Certificate2(ca.Export(X509ContentType.Cert)); // no private key
         var storeLocation = machineScope ? StoreLocation.LocalMachine : StoreLocation.CurrentUser;
+
+        // The CA PFX password is random and kept in the Credential Manager, and the key is loaded
+        // in memory only. This never touches the CNG user key store, so there is no boot-time race
+        // to wait for.
+        X509Certificate2 ca = CertKit.LoadOrCreateCa(caDir);
+
+        X509Certificate2 caPublicOnly = new X509Certificate2(ca.RawData); // no private key
         Logger.Write("step: ca loaded");
         if (!CertKit.IsCaInstalled(caPublicOnly, storeLocation))
         {
